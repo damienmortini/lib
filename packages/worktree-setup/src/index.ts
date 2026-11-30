@@ -464,7 +464,12 @@ export async function setupWorktree(options: WorktreeSetupOptions = {}): Promise
       }
       if (resolveThroughCheckout(worktreeRoot, manifestDirectory, name)) continue;
 
-      const primaryCandidate = resolveThroughCheckout(primaryRoot, manifestDirectory, name);
+      // pnpm's isolated layout links a package only beside the packages that declare it, so
+      // one the branch newly declares may sit nowhere on that walk. Its private hoist
+      // directory holds one copy of every installed package.
+      const privatelyHoisted = path.join(primaryRoot, 'node_modules/.pnpm/node_modules', name);
+      const primaryCandidate = resolveThroughCheckout(primaryRoot, manifestDirectory, name)
+        ?? (existsSync(privatelyHoisted) ? privatelyHoisted : undefined);
       if (!primaryCandidate) {
         unresolvableDependencies.push(`${manifestPath} declares ${name}, which ${primaryRoot} has not installed anywhere — the primary checkout's install is the only store this setup links from.`);
         continue;
