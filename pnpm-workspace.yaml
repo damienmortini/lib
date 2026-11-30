@@ -1,4 +1,8 @@
-nodeLinker: hoisted
+# The shared tsconfig names these in `types`, and TypeScript looks for them from each package
+# up to the root: declared by the config package, they are that package's alone otherwise.
+publicHoistPattern:
+  - '@types/*'
+  - '@webgpu/types'
 linkWorkspacePackages: true
 # A worktree's node_modules links into the primary checkout's (packages/worktree-setup), and
 # pnpm reads that mirror as uninstalled: the default (`install`) would install before the first

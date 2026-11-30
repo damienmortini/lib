@@ -416,9 +416,9 @@ export async function setupWorktree(options: WorktreeSetupOptions = {}): Promise
       ownManifests.push({ directory: packageDirectory, manifest });
       const nestedModules = path.join(primaryRoot, packageDirectory, 'node_modules');
       if (existsSync(nestedModules)) {
-        // pnpm nests what it cannot hoist — a version conflict, and the workspace links
-        // between sibling packages, which are relative and so follow the worktree's own
-        // sources across.
+        // A member's own dependencies, all of them in pnpm's isolated layout and only what it
+        // could not hoist in the hoisted one — the workspace links between sibling packages
+        // among them, which are relative and so follow the worktree's own sources across.
         await materialize(nestedModules, path.join(worktreeRoot, packageDirectory, 'node_modules'), copiedLinks);
       }
     }
@@ -464,7 +464,13 @@ export async function setupWorktree(options: WorktreeSetupOptions = {}): Promise
       }
       if (resolveThroughCheckout(worktreeRoot, manifestDirectory, name)) continue;
 
-      const primaryCandidate = resolveThroughCheckout(primaryRoot, manifestDirectory, name);
+      // pnpm's isolated layout links a package only beside the packages that declare it, so
+      // one the branch newly declares may sit nowhere on that walk. Its private hoist
+      // directory holds one copy of every installed package — whichever version pnpm chose,
+      // so existence is all this checks, as the walk does.
+      const privatelyHoisted = path.join(primaryRoot, 'node_modules/.pnpm/node_modules', name);
+      const primaryCandidate = resolveThroughCheckout(primaryRoot, manifestDirectory, name)
+        ?? (existsSync(privatelyHoisted) ? privatelyHoisted : undefined);
       if (!primaryCandidate) {
         unresolvableDependencies.push(`${manifestPath} declares ${name}, which ${primaryRoot} has not installed anywhere — the primary checkout's install is the only store this setup links from.`);
         continue;
