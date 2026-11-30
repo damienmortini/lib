@@ -296,17 +296,17 @@ test('links a declared dependency the isolated layout keeps only in pnpm\'s priv
 
   // Installed for another member, so linked beside that one alone: the walk up from the
   // member that newly declares it finds nothing.
-  await write(path.join(primaryRoot, 'node_modules/.pnpm/dependency@1.0.0/node_modules/dependency/index.js'), '');
-  await fs.mkdir(path.join(primaryRoot, 'node_modules/.pnpm/node_modules'), { recursive: true });
-  await fs.symlink('../dependency@1.0.0/node_modules/dependency', path.join(primaryRoot, 'node_modules/.pnpm/node_modules/dependency'));
-  await write(path.join(worktreeRoot, 'packages/app/package.json'), '{"name":"@scope/app","dependencies":{"dependency":"^1.0.0"}}');
+  await write(path.join(primaryRoot, 'node_modules/.pnpm/@scope+dependency@1.0.0/node_modules/@scope/dependency/index.js'), '');
+  await fs.mkdir(path.join(primaryRoot, 'node_modules/.pnpm/node_modules/@scope'), { recursive: true });
+  await fs.symlink('../../@scope+dependency@1.0.0/node_modules/@scope/dependency', path.join(primaryRoot, 'node_modules/.pnpm/node_modules/@scope/dependency'));
+  await write(path.join(worktreeRoot, 'packages/app/package.json'), '{"name":"@scope/app","dependencies":{"@scope/dependency":"^1.0.0"}}');
 
   await write(path.join(worktreeRoot, 'pnpm-workspace.yaml'), 'verifyDepsBeforeRun: false\npackages:\n  - \'packages/**\'\n');
   await setupWorktree({ directory: worktreeRoot });
 
   assert.equal(
-    await fs.realpath(path.join(worktreeRoot, 'packages/app/node_modules/dependency')),
-    path.join(primaryRoot, 'node_modules/.pnpm/dependency@1.0.0/node_modules/dependency'),
+    await fs.realpath(path.join(worktreeRoot, 'packages/app/node_modules/@scope/dependency')),
+    path.join(primaryRoot, 'node_modules/.pnpm/@scope+dependency@1.0.0/node_modules/@scope/dependency'),
   );
 });
 
