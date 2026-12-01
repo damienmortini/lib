@@ -3,6 +3,13 @@ export default class DamdomCheckbox extends HTMLElement {
     return ['value', 'disabled'];
   }
 
+  #ready = Promise.resolve();
+
+  // Nothing to wait for: the element is usable as soon as it is created.
+  get ready() {
+    return this.#ready;
+  }
+
   constructor() {
     super();
 
@@ -12,6 +19,9 @@ export default class DamdomCheckbox extends HTMLElement {
           display: inline-block;
           width: 12px;
           height: 12px;
+        }
+        :host([hidden]) {
+          display: none;
         }
         input {
           margin: 0;
