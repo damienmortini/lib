@@ -5,6 +5,13 @@ export default class DamdomColorPickerElement extends HTMLElement {
     return ['value', 'disabled'];
   }
 
+  #ready = Promise.resolve();
+
+  // Nothing to wait for: the element is usable as soon as it is created.
+  get ready() {
+    return this.#ready;
+  }
+
   constructor() {
     super();
 
@@ -13,6 +20,9 @@ export default class DamdomColorPickerElement extends HTMLElement {
         :host {
           display: inline-flex;
           align-items: center;
+        }
+        :host([hidden]) {
+          display: none;
         }
         input {
           flex: 1;
