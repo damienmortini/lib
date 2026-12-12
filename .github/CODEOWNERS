@@ -1,0 +1,18 @@
+# The review workflow runs Claude with the configuration it restores from the base branch, so
+# a change to that configuration waits for the owner. Every other path is free: no owner.
+
+/.github/ @damienmortini
+
+# What claude-code-action restores from the base branch, at any depth.
+.claude @damienmortini
+.claude.json @damienmortini
+.mcp.json @damienmortini
+CLAUDE.md @damienmortini
+CLAUDE.local.md @damienmortini
+AGENTS.md @damienmortini
+.ripgreprc @damienmortini
+.gitmodules @damienmortini
+.husky @damienmortini
+
+# Can hide a file's diff on the review page.
+.gitattributes @damienmortini
