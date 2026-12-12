@@ -29,7 +29,7 @@ jobs:
           # pull request's author too when that is another bot. The value is a repository
           # variable: names separated by commas, never `*`, which would allow any bot on a
           # public repository. Unset, it is empty, which allows no bot.
-          allowed_bots: ${{ vars.CLAUDE_REVIEW_ALLOWED_BOTS }}
+          allowed_bots: ${{ vars.CLAUDE_REVIEW_BOTS }}
           # See claude.yml: this repository is public, and the action does not read the
           # user-scope settings file that suppresses attribution on a developer machine.
           # The default permission mode denies what `--allowed-tools` leaves out; the auto
