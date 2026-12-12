@@ -3,6 +3,9 @@ name: Claude Code Review
 on:
   pull_request:
     types: [opened, synchronize]
+    # For a bot's pull request the action takes Claude's configuration, hooks included,
+    # from the base branch: only the protected one, never a branch a bot could push.
+    branches: [main]
 
 jobs:
   claude-review:
