@@ -4,7 +4,7 @@
 /.github/ @damienmortini
 
 # What claude-code-action restores from the base branch, at any depth.
-.claude/ @damienmortini
+.claude @damienmortini
 .claude.json @damienmortini
 .mcp.json @damienmortini
 CLAUDE.md @damienmortini
@@ -12,7 +12,7 @@ CLAUDE.local.md @damienmortini
 AGENTS.md @damienmortini
 .ripgreprc @damienmortini
 .gitmodules @damienmortini
-.husky/ @damienmortini
+.husky @damienmortini
 
 # Can hide a file's diff on the review page.
 .gitattributes @damienmortini
