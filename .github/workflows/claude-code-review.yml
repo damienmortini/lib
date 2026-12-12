@@ -22,9 +22,10 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # The action refuses a pull request a bot opened or pushed to unless the bot is named
-          # here. The names are a repository variable, comma-separated, so this file names
-          # none; while it is unset the value is empty, which allows no bot.
+          # The action fails a run a bot triggered unless this input allows the bot, and the
+          # pull request's author too when that is another bot. The value is a repository
+          # variable: names separated by commas, never `*`, which would allow any bot on a
+          # public repository. Unset, it is empty, which allows no bot.
           allowed_bots: ${{ vars.CLAUDE_REVIEW_ALLOWED_BOTS }}
           # See claude.yml: this repository is public, and the action does not read the
           # user-scope settings file that suppresses attribution on a developer machine.
