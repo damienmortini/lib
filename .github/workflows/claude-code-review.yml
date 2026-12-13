@@ -30,8 +30,10 @@ jobs:
           # variable: names separated by commas, never `*`, which would allow any bot on a
           # public repository. Unset, it is empty, which allows no bot.
           allowed_bots: ${{ vars.CLAUDE_REVIEW_BOTS }}
-          # See claude.yml: this repository is public, and the action does not read the
-          # user-scope settings file that suppresses attribution on a developer machine.
+          # This repository is public, so anything the action writes is published: an
+          # attribution trailer, and in particular the Claude-Session link, cannot be taken
+          # back once it lands. The action does not read the user-scope settings file that
+          # suppresses attribution on a developer machine.
           # The default permission mode denies what `--allowed-tools` leaves out; the auto
           # mode the action otherwise picks would leave it to a classifier, while the bot
           # reads pull-request text anyone can write.
