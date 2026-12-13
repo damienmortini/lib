@@ -16,7 +16,7 @@
 # Enabled by the `prepare` script, which points core.hooksPath here on every install.
 
 pattern='^(Assisted-By|Co-Authored-By|Claude-Session|Generated-With|Generated-By):'
-grep -iE "$pattern" "$1" | sed 's/^/commit-msg: removed attribution trailer: /' >&2
+grep -aiE "$pattern" "$1" | sed 's/^/commit-msg: removed attribution trailer: /' >&2
 # Exit 1 is grep selecting nothing: a message of trailers alone, which empties and so aborts.
-grep -viE "$pattern" "$1" > "$1.stripped"
+grep -aviE "$pattern" "$1" > "$1.stripped"
 [ $? -le 1 ] && mv "$1.stripped" "$1"
