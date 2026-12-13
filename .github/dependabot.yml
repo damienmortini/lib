@@ -1,0 +1,9 @@
+# The workflows pin each action by commit SHA, with its version in a comment, so a moved
+# tag cannot change what runs with the repository's secret. Dependabot proposes the next
+# SHA, and rewrites the comment, when a new version is released.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
