@@ -35,9 +35,10 @@ test('strips attribution trailers and names them on stderr', async () => {
 });
 
 test('keeps every line of a message holding a Latin-1 byte', { skip: !hasUtf8Locale && 'no C.UTF-8 locale' }, async () => {
-  const { result, message } = await runHook(Buffer.from('Subject caf\xe9\n\nBody\nAssisted-By: x\n', 'latin1'));
+  const { result, message } = await runHook(Buffer.from('Subject caf\xe9\n\nBody\nAssisted-By: caf\xe9\n', 'latin1'));
   assert.equal(result.status, 0);
   assert.deepEqual(message, Buffer.from('Subject caf\xe9\n\nBody\n', 'latin1'));
+  assert.match(result.stderr, /removed attribution trailer: Assisted-By: caf/);
 });
 
 test('empties a message of trailers alone, so git aborts the commit', async () => {
