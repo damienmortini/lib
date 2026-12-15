@@ -154,7 +154,7 @@ export type ImportMapBuildResult = {
 // A specifier after a space or `(` is read whole, as written; one a minifier set right
 // against its keyword holds nothing a statement would (no space, `;`, `,`, parenthesis or brace), and
 // the keyword is no string's: `"import";import"x"` names `x` once, never `;import`.
-const IMPORT_STATEMENT_REGEX = /(?:\bimport\.meta\.resolve\s*\(\s*|(?<!['"`\w$.])(?:\bimport\b|\bexport\b)(?:[{\s\w,*$}]*?from)?)(?:[\s(]+(['"])(.*?)\1|(['"])([^'"\s;,(){}]*)\3)/dg;
+const IMPORT_STATEMENT_REGEX = /(?:\bimport\.meta\.resolve\s*\(|(?<!['"`\w$.])(?:\bimport\b|\bexport\b)(?:[{\s\w,*$}]*?from)?)(?:[\s(]+(['"])(.*?)\1|(['"])([^'"\s;,(){}]*)\3)/dg;
 // Which of the regex's two forms named the specifier: its capture group.
 function specifierGroup(match: RegExpMatchArray): number {
   return match[2] === undefined ? 4 : 2;
