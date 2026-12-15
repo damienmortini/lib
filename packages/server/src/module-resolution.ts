@@ -151,7 +151,9 @@ export type ImportMapBuildResult = {
 // Static imports, re-exports, literal dynamic imports and `import.meta.resolve('…')`
 // with a literal: the last names a module a page hands to another document (an
 // injected script, a worker), so it needs a map entry and a rewrite like an import.
-const IMPORT_STATEMENT_REGEX = /(?:\bimport\.meta\.resolve\s*\(\s*|(?:\bimport\b|\bexport\b)(?:[{\s\w,*$}]*?from)?[\s(]*)['"](.*?)['"]/dg;
+// The keyword is no string's, and the specifier is one string with nothing a statement
+// would hold: `"import";import"x"` names `x` once, never `;import`.
+const IMPORT_STATEMENT_REGEX = /(?:\bimport\.meta\.resolve\s*\(\s*|(?<!['"`\w$.])(?:\bimport\b|\bexport\b)(?:[{\s\w,*$}]*?from)?[\s(]*)(['"])([^'"\s;,(){}[\]]*)\1/dg;
 const MODULE_SCRIPT_REGEX = /(<script\b[^>]*\btype\s*=\s*["']module["'][^>]*>)([\s\S]*?)<\/script>/gi;
 const CRAWLABLE_EXTENSIONS = new Set(['.js', '.mjs', '.ts']);
 // Shared specifier classification — the import-map crawl and the module-body
@@ -340,13 +342,13 @@ export class ModuleResolver {
     const canonicalServedPaths = new Map<string, Promise<string>>();
     const replacements = await Promise.all(
       Array.from(content.matchAll(IMPORT_STATEMENT_REGEX), async (match) => {
-        const specifier = match[1];
+        const specifier = match[2];
         // Skip relative specifiers and full URLs (node:, data:, https:, …).
         if (RELATIVE_SPECIFIER_REGEX.test(specifier) || URL_SPECIFIER_REGEX.test(specifier)) return undefined;
         const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, canonicalServedPaths);
         if (!servedModulePath) return undefined;
         // Splice only the specifier span, leaving the surrounding syntax intact.
-        const [start, end] = match.indices![1];
+        const [start, end] = match.indices![2];
         return { start, end, text: servedModulePath };
       }),
     );
@@ -410,7 +412,7 @@ export class ModuleResolver {
       const importerBaseUrl = new URL(importerServedPath, SERVED_PATH_BASE);
       const parentUrl = pathToFileURL(importerSourceFilePath);
       await Promise.all(Array.from(content.matchAll(IMPORT_STATEMENT_REGEX), async (match) => {
-        const specifier = match[1];
+        const specifier = match[2];
         // Skip full URLs (node:, data:, https:, …) — nothing to map or crawl.
         if (URL_SPECIFIER_REGEX.test(specifier)) return;
         if (RELATIVE_SPECIFIER_REGEX.test(specifier)) {

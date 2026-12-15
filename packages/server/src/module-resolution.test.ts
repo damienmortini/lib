@@ -201,6 +201,11 @@ describe('a resolver anchored somewhere other than the process working directory
     const rewritten = await resolver.rewriteModuleSpecifiers('import{a as b}from"demo-package";import"demo-package";export*from"demo-package";\n', join(temporaryRoot, 'minified.js'), '/');
     strictEqual(rewritten, 'import{a as b}from"/node_modules/demo-package/index.js";import"/node_modules/demo-package/index.js";export*from"/node_modules/demo-package/index.js";\n');
   });
+
+  it('takes no string naming a keyword for an import beside it', async () => {
+    const rewritten = await resolver.rewriteModuleSpecifiers('const conditions=["import","require"];if(t==="export")import("demo-package");s="dynamic import";import{a}from"demo-package";\n', join(temporaryRoot, 'conditions.js'), '/');
+    strictEqual(rewritten, 'const conditions=["import","require"];if(t==="export")import("/node_modules/demo-package/index.js");s="dynamic import";import{a}from"/node_modules/demo-package/index.js";\n');
+  });
 });
 
 describe('a dependency hoisted above the served root', () => {
