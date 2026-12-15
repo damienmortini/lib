@@ -195,6 +195,12 @@ describe('a resolver anchored somewhere other than the process working directory
     const rewritten = await resolver.rewriteModuleSpecifiers('export const url = import.meta.resolve(\'demo-package\');\n', join(temporaryRoot, 'resolving.js'), '/');
     strictEqual(rewritten, 'export const url = import.meta.resolve(\'/node_modules/demo-package/index.js\');\n');
   });
+
+  // A minified bundle drops the space before a specifier's quote.
+  it('rewrites minified imports, with no space before the specifier', async () => {
+    const rewritten = await resolver.rewriteModuleSpecifiers('import{a as b}from"demo-package";import"demo-package";export*from"demo-package";\n', join(temporaryRoot, 'minified.js'), '/');
+    strictEqual(rewritten, 'import{a as b}from"/node_modules/demo-package/index.js";import"/node_modules/demo-package/index.js";export*from"/node_modules/demo-package/index.js";\n');
+  });
 });
 
 describe('a dependency hoisted above the served root', () => {
