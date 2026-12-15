@@ -151,9 +151,14 @@ export type ImportMapBuildResult = {
 // Static imports, re-exports, literal dynamic imports and `import.meta.resolve('…')`
 // with a literal: the last names a module a page hands to another document (an
 // injected script, a worker), so it needs a map entry and a rewrite like an import.
-// The keyword is no string's, and the specifier is one string with nothing a statement
-// would hold: `"import";import"x"` names `x` once, never `;import`.
-const IMPORT_STATEMENT_REGEX = /(?:\bimport\.meta\.resolve\s*\(\s*|(?<!['"`\w$.])(?:\bimport\b|\bexport\b)(?:[{\s\w,*$}]*?from)?[\s(]*)(['"])([^'"\s;,(){}[\]]*)\1/dg;
+// A specifier after a space or `(` is read whole, as written; one a minifier set right
+// against its keyword holds nothing a statement would (no space, `;`, `,`, parenthesis or brace), and
+// the keyword is no string's: `"import";import"x"` names `x` once, never `;import`.
+const IMPORT_STATEMENT_REGEX = /(?:\bimport\.meta\.resolve\s*\(\s*|(?<!['"`\w$.])(?:\bimport\b|\bexport\b)(?:[{\s\w,*$}]*?from)?)(?:[\s(]+(['"])(.*?)\1|(['"])([^'"\s;,(){}]*)\3)/dg;
+// Which of the regex's two forms named the specifier: its capture group.
+function specifierGroup(match: RegExpMatchArray): number {
+  return match[2] === undefined ? 4 : 2;
+}
 const MODULE_SCRIPT_REGEX = /(<script\b[^>]*\btype\s*=\s*["']module["'][^>]*>)([\s\S]*?)<\/script>/gi;
 const CRAWLABLE_EXTENSIONS = new Set(['.js', '.mjs', '.ts']);
 // Shared specifier classification — the import-map crawl and the module-body
@@ -342,13 +347,14 @@ export class ModuleResolver {
     const canonicalServedPaths = new Map<string, Promise<string>>();
     const replacements = await Promise.all(
       Array.from(content.matchAll(IMPORT_STATEMENT_REGEX), async (match) => {
-        const specifier = match[2];
+        const group = specifierGroup(match);
+        const specifier = match[group]!;
         // Skip relative specifiers and full URLs (node:, data:, https:, …).
         if (RELATIVE_SPECIFIER_REGEX.test(specifier) || URL_SPECIFIER_REGEX.test(specifier)) return undefined;
         const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, canonicalServedPaths);
         if (!servedModulePath) return undefined;
         // Splice only the specifier span, leaving the surrounding syntax intact.
-        const [start, end] = match.indices![2];
+        const [start, end] = match.indices![group]!;
         return { start, end, text: servedModulePath };
       }),
     );
@@ -412,7 +418,7 @@ export class ModuleResolver {
       const importerBaseUrl = new URL(importerServedPath, SERVED_PATH_BASE);
       const parentUrl = pathToFileURL(importerSourceFilePath);
       await Promise.all(Array.from(content.matchAll(IMPORT_STATEMENT_REGEX), async (match) => {
-        const specifier = match[2];
+        const specifier = match[specifierGroup(match)]!;
         // Skip full URLs (node:, data:, https:, …) — nothing to map or crawl.
         if (URL_SPECIFIER_REGEX.test(specifier)) return;
         if (RELATIVE_SPECIFIER_REGEX.test(specifier)) {

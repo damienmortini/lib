@@ -206,6 +206,11 @@ describe('a resolver anchored somewhere other than the process working directory
     const rewritten = await resolver.rewriteModuleSpecifiers('const conditions=["import","require"];if(t==="export")import("demo-package");s="dynamic import";import{a}from"demo-package";\n', join(temporaryRoot, 'conditions.js'), '/');
     strictEqual(rewritten, 'const conditions=["import","require"];if(t==="export")import("/node_modules/demo-package/index.js");s="dynamic import";import{a}from"/node_modules/demo-package/index.js";\n');
   });
+
+  it('reads a spaced specifier whole, brackets, parentheses and spaces included', async () => {
+    const source = 'import "./(group)/[id] (1).js";import"demo-package";\n';
+    strictEqual(await resolver.rewriteModuleSpecifiers(source, join(temporaryRoot, 'spaced.js'), '/'), 'import "./(group)/[id] (1).js";import"/node_modules/demo-package/index.js";\n');
+  });
 });
 
 describe('a dependency hoisted above the served root', () => {
