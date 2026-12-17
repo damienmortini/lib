@@ -1,7 +1,7 @@
 # Claude reviews every pull request, stacked ones included. This is claude-code-action's
-# examples/pr-review-comprehensive.yml; each difference says why. damo's merge gate counts the
-# review by this file's name, this workflow's name and the `claude[bot]` author of its comment,
-# so the action keeps the Claude GitHub App's token.
+# examples/pr-review-comprehensive.yml; each difference says why. The merge gate that lands
+# pull requests counts the review by this file's name, this workflow's name and the
+# `claude[bot]` author of its comment, so the action keeps the Claude GitHub App's token.
 name: Claude Code Review
 
 on:
