@@ -1,6 +1,6 @@
 {
   "name": "@damienmortini/package-builder",
-  "version": "0.0.12",
+  "version": "0.0.13",
   "homepage": "https://github.com/damienmortini/lib/tree/main/packages/package-builder",
   "bugs": "https://github.com/damienmortini/lib/issues",
   "repository": {
@@ -21,13 +21,10 @@
     "test": "node --test src/*.test.ts"
   },
   "dependencies": {
+    "@typescript/native": "npm:typescript@7.0.2",
     "chokidar": "^5.0.0",
     "esbuild": "0.28.2",
-    "fast-glob": "^3.3.3",
-    "typescript": "npm:@typescript/typescript6@6.0.2"
-  },
-  "devDependencies": {
-    "@typescript/native": "npm:typescript@7.0.2"
+    "fast-glob": "^3.3.3"
   },
   "publishConfig": {
     "access": "public"
