@@ -411,6 +411,9 @@ importers:
 
   packages/package-builder:
     dependencies:
+      '@typescript/native':
+        specifier: npm:typescript@7.0.2
+        version: typescript@7.0.2
       chokidar:
         specifier: ^5.0.0
         version: 5.0.0
@@ -420,13 +423,6 @@ importers:
       fast-glob:
         specifier: ^3.3.3
         version: 3.3.3
-      typescript:
-        specifier: npm:@typescript/typescript6@6.0.2
-        version: '@typescript/typescript6@6.0.2'
-    devDependencies:
-      '@typescript/native':
-        specifier: npm:typescript@7.0.2
-        version: typescript@7.0.2
 
   packages/router:
     devDependencies:
