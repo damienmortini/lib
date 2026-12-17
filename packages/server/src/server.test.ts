@@ -1,7 +1,8 @@
-import { ok, strictEqual } from 'node:assert';
+import { ok, rejects, strictEqual } from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
+import { createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { connect } from 'node:http2';
 import type { AddressInfo } from 'node:net';
@@ -553,6 +554,57 @@ describe('startup', () => {
       strictEqual(server.urls[0], `https://localhost:${boundPort(server)}/mounted/page.html`);
       const printed = log.mock.calls.flatMap(call => call.arguments).join('\n');
       ok(server.urls.every(url => !printed.includes(url)), `expected no URL printed, got: ${printed}`);
+    }
+    finally {
+      await server.close();
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it('closes a server whose start failed, without throwing', async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), 'server-startup-'));
+    // A documentation address (TEST-NET-1) is never this machine's, so the bind fails.
+    const server = new Server({ rootPath, watch: false, port: 0, host: '192.0.2.1' });
+    try {
+      await rejects(server.ready);
+      await server.close();
+    }
+    finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it('closes a server still starting once it has bound, rather than leaving it listening', async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), 'server-startup-'));
+    const server = new Server({ rootPath, watch: false, port: 0 });
+    try {
+      await server.close();
+      ok(!server.http2SecureServer.listening, 'expected the server to be closed');
+    }
+    finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('certificate cache', () => {
+  const certificatesPath = join(import.meta.dirname, '../certificates');
+
+  // Servers starting at once on an empty cache can leave one's certificate beside another's
+  // key. Rewrite only the leaf key: the certificate authority may be trusted on this machine.
+  it('replaces a cached certificate whose key is not its own, instead of failing to start', async () => {
+    const rootPath = await mkdtemp(join(tmpdir(), 'server-certificate-'));
+    const warmup = new Server({ rootPath, watch: false, port: 0 });
+    await warmup.ready;
+    await warmup.close();
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    await writeFile(join(certificatesPath, 'localhost.key'), privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    const server = new Server({ rootPath, watch: false, port: 0 });
+    try {
+      await server.ready;
+      strictEqual(await fetchStatus(boundPort(server), '/missing'), 404);
+      const [cert, key] = await Promise.all(['localhost.crt', 'localhost.key'].map(name => readFile(join(certificatesPath, name), 'utf-8')));
+      ok(new X509Certificate(cert).checkPrivateKey(createPrivateKey(key)), 'expected the cache to hold a matching pair again');
     }
     finally {
       await server.close();

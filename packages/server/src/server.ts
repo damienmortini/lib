@@ -1,10 +1,10 @@
 import { stripTypeScriptTypes } from 'node:module';
 
 import { FSWatcher, watch as chokidarWatch } from 'chokidar';
-import { createHash, randomBytes, X509Certificate } from 'crypto';
+import { createHash, createPrivateKey, randomBytes, X509Certificate } from 'crypto';
 import { once } from 'events';
 import { createReadStream } from 'fs';
-import { mkdir, readdir, readFile, stat, writeFile } from 'fs/promises';
+import { mkdir, readdir, readFile, rename, stat, writeFile } from 'fs/promises';
 import getPort, { portNumbers } from 'get-port';
 import { type OutgoingHttpHeaders, request as httpRequest } from 'http';
 import { constants, createSecureServer, type Http2SecureServer, type IncomingHttpHeaders, type ServerHttp2Stream } from 'http2';
@@ -231,19 +231,49 @@ function checkBasicAuth(authorizationHeader: string | string[] | undefined, expe
   return header === expectedHeader;
 }
 
+/**
+ * A cached certificate and its key, or nothing: both files present and readable, the key the
+ * certificate's own, and the certificate unexpired. Servers starting at once on an empty cache
+ * each create a pair and write both files, so the cache can end up holding one server's
+ * certificate beside another's key — that pair is regenerated, not served.
+ */
+async function readCertificatePair(name: string): Promise<{ cert: string; key: string; certificate: X509Certificate } | undefined> {
+  try {
+    const [cert, key] = await Promise.all([
+      readFile(`${certificatesDirectory}/${name}.crt`, { encoding: 'utf-8' }),
+      readFile(`${certificatesDirectory}/${name}.key`, { encoding: 'utf-8' }),
+    ]);
+    // For a chain, the first certificate: the one the key belongs to.
+    const certificate = new X509Certificate(cert);
+    if (!certificate.checkPrivateKey(createPrivateKey(key)) || new Date(certificate.validTo) < new Date()) return undefined;
+    return { cert, key, certificate };
+  }
+  catch {
+    return undefined;
+  }
+}
+
+/**
+ * Each file is written beside its final name and renamed over it, so a server reading the cache
+ * never sees one half-written.
+ */
+async function writeCertificatePair(name: string, { cert, key }: { cert: string; key: string }): Promise<void> {
+  await Promise.all(Object.entries({ crt: cert, key }).map(async ([extension, content]) => {
+    const path = `${certificatesDirectory}/${name}.${extension}`;
+    const temporaryPath = `${path}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
+    await writeFile(temporaryPath, content);
+    await rename(temporaryPath, path);
+  }));
+}
+
 async function loadOrCreateCertificate(certificateAddresses: string[]): Promise<{ cert: string; key: string }> {
   const addressesString = certificateAddresses.join('_');
 
   await mkdir(certificatesDirectory, { recursive: true });
 
-  let [certificateAuthorityCertificate, certificateAuthorityKey] = await Promise.all([
-    readFile(`${certificatesDirectory}/certificate-authority.crt`, { encoding: 'utf-8' }),
-    readFile(`${certificatesDirectory}/certificate-authority.key`, { encoding: 'utf-8' }),
-  ]).catch(() => [undefined, undefined]);
-
-  if (certificateAuthorityCertificate && new Date(new X509Certificate(certificateAuthorityCertificate).validTo) < new Date()) {
-    certificateAuthorityCertificate = undefined;
-  }
+  const certificateAuthority = await readCertificatePair('certificate-authority');
+  let certificateAuthorityCertificate = certificateAuthority?.cert;
+  let certificateAuthorityKey = certificateAuthority?.key;
 
   if (!certificateAuthorityCertificate || !certificateAuthorityKey) {
     console.log('Creating certificate authority');
@@ -266,27 +296,19 @@ async function loadOrCreateCertificate(certificateAddresses: string[]): Promise<
     certificateAuthorityCertificate = certificateAuthorityPems.cert;
     certificateAuthorityKey = certificateAuthorityPems.private;
 
-    await Promise.all([
-      writeFile(`${certificatesDirectory}/certificate-authority.crt`, certificateAuthorityCertificate),
-      writeFile(`${certificatesDirectory}/certificate-authority.key`, certificateAuthorityKey),
-    ]);
+    await writeCertificatePair('certificate-authority', { cert: certificateAuthorityCertificate, key: certificateAuthorityKey });
 
     console.log(`Trust ${certificatesDirectory}/certificate-authority.crt on your devices to browse without certificate warnings`);
   }
 
-  let [cert, key] = await Promise.all([
-    readFile(`${certificatesDirectory}/${addressesString}.crt`, { encoding: 'utf-8' }),
-    readFile(`${certificatesDirectory}/${addressesString}.key`, { encoding: 'utf-8' }),
-  ]).catch(() => [undefined, undefined]);
+  const leaf = await readCertificatePair(addressesString);
+  let cert: string | undefined;
+  let key: string | undefined;
 
-  if (cert) {
-    // Cached leaves can predate the certificate authority, chain to a rotated
-    // one, or have expired — regenerate instead of resurrecting them.
-    const leafCertificate = new X509Certificate(cert);
-    const certificateAuthorityPublicKey = new X509Certificate(certificateAuthorityCertificate).publicKey;
-    if (!leafCertificate.verify(certificateAuthorityPublicKey) || new Date(leafCertificate.validTo) < new Date()) {
-      cert = undefined;
-    }
+  // Cached leaves can predate the certificate authority or chain to a rotated
+  // one — regenerate instead of resurrecting them.
+  if (leaf?.certificate.verify(new X509Certificate(certificateAuthorityCertificate).publicKey)) {
+    ({ cert, key } = leaf);
   }
 
   if (!cert || !key) {
@@ -311,10 +333,7 @@ async function loadOrCreateCertificate(certificateAddresses: string[]): Promise<
     cert = `${pems.cert.trimEnd()}\n${certificateAuthorityCertificate}`;
     key = pems.private;
 
-    await Promise.all([
-      writeFile(`${certificatesDirectory}/${addressesString}.crt`, cert),
-      writeFile(`${certificatesDirectory}/${addressesString}.key`, key),
-    ]);
+    await writeCertificatePair(addressesString, { cert, key });
   }
 
   return { cert, key };
@@ -1237,12 +1256,18 @@ export class Server {
   }
 
   // Stop everything that keeps the process alive: the polling watcher, the
-  // held-open live-reload streams, and the listening socket.
+  // held-open live-reload streams, and the listening socket. It waits out a
+  // setup still in progress, which would otherwise bind after the close. A
+  // server whose `ready` rejected has no socket, or one that never bound:
+  // closing it is a no-op rather than an error, so cleanup that runs either
+  // way can call it.
   async close(): Promise<void> {
+    await this.ready.catch(() => {});
     await this.#watcher?.close();
     for (const stream of this.#liveReloadStreams) {
       stream.destroy();
     }
+    if (!this.http2SecureServer?.listening) return;
     await new Promise<void>((resolvePromise, rejectPromise) => {
       this.http2SecureServer.close(error => (error ? rejectPromise(error) : resolvePromise()));
     });
