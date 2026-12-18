@@ -64,8 +64,11 @@ jobs:
           # the base is a branch an agent pushed, and a hook or MCP server there would run beside
           # the Claude token. dontAsk refuses what is not listed, and Bash is denied because
           # dontAsk still allows read-only commands, which could print the environment. `.git`
-          # holds this job's token, which the action fetches with.
+          # holds this job's token, which the action fetches with. Without --model and --effort, a
+          # CI token runs Sonnet at medium effort, which reads little beyond the diff.
           claude_args: |
+            --model opus
+            --effort high
             --setting-sources user
             --strict-mcp-config
             --permission-mode dontAsk
