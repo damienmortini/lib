@@ -55,7 +55,8 @@ export const build = async ({
       const isDirectory = await stat(pattern).then(stats => stats.isDirectory(), () => false);
       return isDirectory ? `${pattern.replace(/\/+$/, '')}/**/*` : pattern;
     }));
-    const allFilePaths = await fastGlob(resolvedEntryFiles, { ignore });
+    // Declaration files are never built or copied: tsc emits the declarations from the sources.
+    const allFilePaths = await fastGlob(resolvedEntryFiles, { ignore: [...ignore, '**/*.d.ts'] });
 
     if (allFilePaths.length === 0) {
       throw new Error(`No entry files found for ${resolvedEntryFiles}`);
@@ -260,6 +261,8 @@ export const build = async ({
           sourcemap: true,
           target: 'esnext',
           outdir: outputDirectory,
+          // esbuild otherwise resolves against the working directory its service started in.
+          absWorkingDir: process.cwd(),
           write: watch,
           logLevel: 'info',
           // external: bundle ? ['*.css'] : undefined,
