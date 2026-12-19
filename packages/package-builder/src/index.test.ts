@@ -1,6 +1,6 @@
 import { match, ok, rejects, strictEqual } from 'node:assert';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -51,18 +51,59 @@ describe('declaration emit', () => {
     const root = await createFixture('export function add(first: number, second: number): number {\n  return first + second;\n}\n');
     process.chdir(root);
 
-    await build({ platform: 'node' });
+    await build();
 
     const declaration = await readFile(join(root, 'dist', 'index.d.ts'), 'utf8');
     match(declaration, /declare function add\(first: number, second: number\): number/);
     ok(await readFile(join(root, 'dist', 'index.js'), 'utf8'));
   });
 
+  // Node runs the output, and it cannot load a `.ts` specifier from JavaScript.
+  it('rewrites relative .ts specifiers in the emitted JavaScript', async () => {
+    const root = await createFixture('export { value } from \'./value.ts\';\n');
+    await writeFile(join(root, 'src', 'value.ts'), 'export const value = 1;\n');
+    process.chdir(root);
+
+    await build();
+
+    match(await readFile(join(root, 'dist', 'index.js'), 'utf8'), /from ['"]\.\/value\.js['"]/);
+  });
+
+  // The compiler emits an imported JSON file too, reformatted: through a symlinked asset it would rewrite the source.
+  it('leaves an imported JSON source as it was', async () => {
+    const root = await createFixture('import data from \'./data.json\' with { type: \'json\' };\nexport default data;\n');
+    const json = '{ "spaced":   1 }\n';
+    await writeFile(join(root, 'src', 'data.json'), json);
+    process.chdir(root);
+
+    await build();
+
+    strictEqual(await readFile(join(root, 'src', 'data.json'), 'utf8'), json);
+    ok(await readFile(join(root, 'dist', 'data.json'), 'utf8'));
+  });
+
+  // An older build symlinked such a file into the output: neither the compiler nor a copy may write through it.
+  for (const imported of [true, false]) {
+    it(`replaces an older build's symlink to a JSON source ${imported ? 'the compiler emits' : 'kept as an asset'}`, async () => {
+      const root = await createFixture(imported ? 'import data from \'./data.json\' with { type: \'json\' };\nexport default data;\n' : 'export const value = 1;\n');
+      const json = '{ "spaced":   1 }\n';
+      await writeFile(join(root, 'src', 'data.json'), json);
+      await mkdir(join(root, 'dist'));
+      await symlink(join(root, 'src', 'data.json'), join(root, 'dist', 'data.json'));
+      process.chdir(root);
+
+      await build();
+
+      strictEqual(await readFile(join(root, 'src', 'data.json'), 'utf8'), json);
+      strictEqual((await lstat(join(root, 'dist', 'data.json'))).isSymbolicLink(), false);
+    });
+  }
+
   it('builds from a directory-style include', async () => {
     const root = await createFixture('export const value = 1;\n');
     process.chdir(root);
 
-    await build({ entryFiles: ['src'], platform: 'node' });
+    await build({ entryFiles: ['src'] });
 
     ok(await readFile(join(root, 'dist', 'index.js'), 'utf8'));
     match(await readFile(join(root, 'dist', 'index.d.ts'), 'utf8'), /declare const value = 1/);
@@ -74,7 +115,7 @@ describe('declaration emit', () => {
     await writeFile(join(root, 'types', 'global.d.ts'), 'declare const injected: string;\n');
     process.chdir(root);
 
-    await build({ entryFiles: ['src/**/*', 'types'], platform: 'node' });
+    await build({ entryFiles: ['src/**/*', 'types'] });
 
     ok(await readFile(join(root, 'dist', 'index.js'), 'utf8'));
     await rejects(readFile(join(root, 'dist', 'types', 'global.d.js'), 'utf8'));
@@ -88,7 +129,7 @@ describe('declaration emit', () => {
     await writeFile(join(root, 'src', 'components', 'index.ts'), 'export const value = 1;\n');
     process.chdir(root);
 
-    await build({ entryFiles: ['src'], platform: 'node' });
+    await build({ entryFiles: ['src'] });
 
     ok(await readFile(join(root, 'dist', 'components', 'index.js'), 'utf8'));
     ok(await readFile(join(root, 'dist', 'components', 'index.d.ts'), 'utf8'));
@@ -98,15 +139,14 @@ describe('declaration emit', () => {
     const root = await createFixture('export const count: number = \'not a number\';\n');
     process.chdir(root);
 
-    await build({ platform: 'node' });
+    await build();
 
     match(await readFile(join(root, 'dist', 'index.d.ts'), 'utf8'), /declare const count: number/);
   });
 
   // In a child process rather than in-process, because the failure this guards is the build
-  // never ending: esbuild holds a service child process open for a context, and until that
-  // context was disposed on the failing path too, a rejected build left the service running
-  // and nothing that asked for a build could exit. The child catches the rejection and lets
+  // never ending: a compiler child process left running would keep anything that asked for a
+  // build from exiting. The child catches the rejection and lets
   // the event loop end the process on its own, so a surviving handle shows up as no exit at
   // all rather than as a failure; `process.exitCode` is what keeps that exit natural.
   it('fails the build and still lets the process exit', async () => {
@@ -116,7 +156,7 @@ describe('declaration emit', () => {
     const entry = new URL('./index.ts', import.meta.url).href;
     const script = `const { build } = await import(${JSON.stringify(entry)});
 let rejected = false;
-try { await build({ platform: 'node' }); }
+try { await build(); }
 catch { rejected = true; }
 process.exitCode = rejected ? 7 : 0;`;
 

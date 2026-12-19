@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-import type { Format } from 'esbuild';
 import { readFile } from 'fs/promises';
-import path from 'path';
+import { constants } from 'os';
+import { parseArgs } from 'util';
 
 import { build } from '../index.js';
 
@@ -16,103 +16,59 @@ type TsConfigJson = {
   };
 };
 
-// Find and parse tsconfig.json (JSONC) walking up from cwd — only walks up on file-not-found
-const findTsConfig = async (dir: string): Promise<TsConfigJson | undefined> => {
-  try {
-    const text = await readFile(path.join(dir, 'tsconfig.json'), 'utf8');
-    return JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')) as TsConfigJson;
-  }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
-    const parent = path.dirname(dir);
-    if (parent === dir) return undefined;
-    return findTsConfig(parent);
-  }
-};
-
-const tsConfig = await findTsConfig(process.cwd());
-
-const args = process.argv.slice(2);
+// The tsconfig.json (JSONC) the compiler builds through, in the working directory. JSONC this cannot parse falls
+// back to the defaults below; the compiler still reads it whole.
+const tsConfig = await readFile('tsconfig.json', 'utf8')
+  .then(text => JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')) as TsConfigJson)
+  .catch(() => undefined);
 
 const sourceDirectory = tsConfig?.compilerOptions?.rootDir?.replace(/\/$/, '') ?? 'src';
 
-let entryFiles = tsConfig?.include;
-let outputDirectory = tsConfig?.compilerOptions?.outDir ?? 'dist';
-let watch = false;
-let ignore = tsConfig?.exclude ?? ['**/node_modules/**'];
-let bundle = false;
-let minify = false;
-let declaration = tsConfig?.compilerOptions?.declaration ?? true;
-let copyAssets = false;
-let format: Format = 'esm';
-let platform: 'node' | 'browser' = 'browser';
+// Strict: an option this builder no longer has (`--bundle`, `--format`…) fails rather than doing nothing. A `--`
+// is what `pnpm run build -- --watch` passes before the options.
+const { values } = parseArgs({
+  args: process.argv.slice(2).filter(argument => argument !== '--'),
+  allowNegative: true,
+  options: {
+    'help': { type: 'boolean', short: 'h' },
+    'output': { type: 'string', short: 'o', default: tsConfig?.compilerOptions?.outDir ?? 'dist' },
+    'watch': { type: 'boolean', short: 'w', default: false },
+    'ignore': { type: 'string' },
+    'declaration': { type: 'boolean', default: tsConfig?.compilerOptions?.declaration ?? true },
+    'copy-assets': { type: 'boolean', default: false },
+  },
+});
 
-for (const [index, value] of args.entries()) {
-  if (value === '--help' || value === '-h') {
-    console.log(`
+// A watching build ends on a signal through exit, which lets it stop the compiler it started.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => process.exit(128 + constants.signals[signal]));
+}
+
+if (values.help) {
+  console.log(`
       Usage: package-builder [options]
+
+      Compiles through ./tsconfig.json with TypeScript, and copies or symlinks every other file under ${sourceDirectory}.
 
       Options:
         --help, -h        Show this help message
-        --input, -i       Entry file or directory as a glob pattern, can be an array of glob patterns separated by comma (default: ${(entryFiles ?? [`${sourceDirectory}/**/*`]).toString()})
-        --output, -o      Output directory (default: ${outputDirectory})
+        --output, -o      Output directory (default: ${values.output})
         --watch, -w       Watch for changes
-        --format -f       Output format 'iife' | 'cjs' | 'esm' (default: ${format})
-        --bundle, -b      Bundle files
-        --minify, -m      Minify files
-        --ignore          Array of glob patterns separated by comma (default: ${ignore.toString()})
-        --declaration     Generate declaration files (default: ${declaration})
+        --ignore          Array of glob patterns separated by comma, for assets (default: ${(tsConfig?.exclude ?? ['**/node_modules/**']).toString()})
+        --declaration     Generate declaration files (default: ${values.declaration})
         --no-declaration  Skip declaration file generation
         --copy-assets     Copy assets instead of symlinking
-        --platform        Specify the platform 'node' | 'browser' (default: ${platform})
     `);
-    process.exit(0);
-  }
-  if (value === '--input' || value === '-i') {
-    entryFiles = args[index + 1].split(',');
-  }
-  if (value === '--output' || value === '-o') {
-    outputDirectory = args[index + 1];
-  }
-  if (value === '--watch' || value === '-w') {
-    watch = true;
-  }
-  if (value === '--format' || value === '-f') {
-    format = args[index + 1] as Format;
-  }
-  if (value === '--bundle' || value === '-b') {
-    bundle = true;
-  }
-  if (value === '--minify' || value === '-m') {
-    minify = true;
-  }
-  if (value === '--ignore') {
-    ignore = args[index + 1].split(',');
-  }
-  if (value === '--declaration') {
-    declaration = true;
-  }
-  if (value === '--no-declaration') {
-    declaration = false;
-  }
-  if (value === '--copy-assets') {
-    copyAssets = true;
-  }
-  if (value === '--platform') {
-    platform = args[index + 1] as 'node' | 'browser';
-  }
+  process.exit(0);
 }
 
 await build({
-  entryFiles,
-  outputDirectory,
-  watch,
-  bundle,
-  minify,
-  format,
-  ignore,
-  declaration,
-  copyAssets,
-  platform,
+  entryFiles: tsConfig?.include,
+  outputDirectory: values.output,
+  watch: values.watch,
+  // Split only what the command line gave: a tsconfig pattern may hold a comma (`**/*.{png,psd}`).
+  ignore: values.ignore?.split(',') ?? tsConfig?.exclude ?? ['**/node_modules/**'],
+  declaration: values.declaration,
+  copyAssets: values['copy-assets'],
   sourceDirectory,
 });

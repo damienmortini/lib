@@ -417,9 +417,6 @@ importers:
       chokidar:
         specifier: ^5.0.0
         version: 5.0.0
-      esbuild:
-        specifier: 0.28.2
-        version: 0.28.2
       fast-glob:
         specifier: ^3.3.3
         version: 3.3.3
