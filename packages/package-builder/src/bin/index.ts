@@ -16,11 +16,11 @@ type TsConfigJson = {
   };
 };
 
-// The tsconfig.json (JSONC) the compiler builds through, in the working directory
-const tsConfig = await readFile('tsconfig.json', 'utf8').then(
-  text => JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')) as TsConfigJson,
-  () => undefined,
-);
+// The tsconfig.json (JSONC) the compiler builds through, in the working directory. JSONC this cannot parse falls
+// back to the defaults below; the compiler still reads it whole.
+const tsConfig = await readFile('tsconfig.json', 'utf8')
+  .then(text => JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')) as TsConfigJson)
+  .catch(() => undefined);
 
 const sourceDirectory = tsConfig?.compilerOptions?.rootDir?.replace(/\/$/, '') ?? 'src';
 
