@@ -59,120 +59,100 @@ export const build = async ({
     return !path.relative(sourceDirectory, filePath).startsWith('..') && !/\.[cm]?[jt]sx?$/.test(filePath);
   });
 
-  await Promise.all([
-    (async () => {
-      if (assetPaths.length === 0) return;
+  // Assets first, so the compiler never emits through a symlink an earlier build left where a copy now goes.
+  if (assetPaths.length > 0) {
+    await Promise.all(assetPaths.map(async (filePath) => {
+      const relativePath = path.relative(sourceDirectory, filePath);
+      const destinationPath = path.join(outputDirectory, relativePath);
+      const isCSSFile = filePath.endsWith('.css');
+      const copies = copyAssets || filePath.endsWith('.json');
 
-      if (watch) {
-        const chokidar = await import('chokidar');
-        chokidar
-          .watch(assetPaths, {
-            ignoreInitial: false,
-            ignored: ignore,
-          })
-          .on('all', async (event, filePath) => {
-            const relativePath = path.relative(sourceDirectory, filePath);
-            const destinationPath = path.join(outputDirectory, relativePath);
-            const isCSSFile = filePath.endsWith('.css');
-            // The compiler emits a JSON file a module imports, and would write it through a symlink into the source.
-            const copies = copyAssets || filePath.endsWith('.json');
+      // Skip files where destination is newer than source, unless a copy would replace a symlink
+      try {
+        const [sourceStats, destinationStats] = await Promise.all([stat(filePath), stat(destinationPath)]);
+        const replacesSymlink = copies && (await lstat(destinationPath)).isSymbolicLink();
+        if (destinationStats.mtimeMs >= sourceStats.mtimeMs && !replacesSymlink) return;
+      }
+      catch {}
 
-            if (event === 'add') {
-              await mkdir(path.dirname(destinationPath), { recursive: true });
-            }
+      await mkdir(path.dirname(destinationPath), { recursive: true });
 
-            // CSS files: copy with source map for devtools source linking
-            if (isCSSFile && (event === 'add' || event === 'change')) {
-              const css = await readFile(filePath, 'utf8');
-              const sourceRelativePath = path.relative(path.dirname(destinationPath), filePath).replaceAll('\\', '/');
-              const sourceMap = generateCSSSourceMap(css, sourceRelativePath, destinationPath);
-              const mapFileName = `${path.basename(destinationPath)}.map`;
-
-              await Promise.all([
-                writeFile(destinationPath, `${css}\n/*# sourceMappingURL=${mapFileName} */`),
-                writeFile(`${destinationPath}.map`, sourceMap),
-              ]);
-            }
-            // Other assets: copy or symlink
-            else if (!isCSSFile && copies && (event === 'add' || event === 'change')) {
-              // Never through a symlink an earlier build left there.
-              await rm(destinationPath, { force: true });
-              await copyFile(filePath, destinationPath);
-            }
-            else if (!isCSSFile && !copies && event === 'add') {
-              const absolutePath = path.join(process.cwd(), filePath);
-              try {
-                await unlink(destinationPath);
-              }
-              catch {}
-              try {
-                await symlink(absolutePath, destinationPath);
-              }
-              catch (error) {
-                throw new Error(
-                  `Symlink failed: if you are on Windows, you may need to enable Developer Mode in Windows settings.\n${error instanceof Error ? error.message : error}`,
-                  { cause: error },
-                );
-              }
-            }
-
-            if (event === 'unlink') {
-              try {
-                await unlink(destinationPath);
-              }
-              catch {}
-              if (isCSSFile) {
-                try {
-                  await unlink(`${destinationPath}.map`);
-                }
-                catch {}
-              }
-            }
-
-            if (event === 'unlinkDir') {
-              await rm(destinationPath, { recursive: true });
-            }
-          });
+      if (isCSSFile) {
+        const css = await readFile(filePath, 'utf8');
+        const sourceRelativePath = path.relative(path.dirname(destinationPath), filePath).replaceAll('\\', '/');
+        const sourceMap = generateCSSSourceMap(css, sourceRelativePath, destinationPath);
+        const mapFileName = `${path.basename(destinationPath)}.map`;
+        console.log(`[assets] write: ${filePath} → ${destinationPath}`);
+        await Promise.all([
+          writeFile(destinationPath, `${css}\n/*# sourceMappingURL=${mapFileName} */`),
+          writeFile(`${destinationPath}.map`, sourceMap),
+        ]);
+      }
+      else if (copies) {
+        console.log(`[assets] copy: ${filePath} → ${destinationPath}`);
+        await rm(destinationPath, { force: true });
+        await copyFile(filePath, destinationPath);
       }
       else {
-        await Promise.all(assetPaths.map(async (filePath) => {
+        const absolutePath = path.join(process.cwd(), filePath);
+        try {
+          await unlink(destinationPath);
+        }
+        catch {}
+        console.log(`[assets] symlink: ${filePath} → ${destinationPath}`);
+        try {
+          await symlink(absolutePath, destinationPath);
+        }
+        catch (error) {
+          throw new Error(
+            `Symlink failed: if you are on Windows, you may need to enable Developer Mode in Windows settings.\n${error instanceof Error ? error.message : error}`,
+            { cause: error },
+          );
+        }
+      }
+    }));
+    if (watch) {
+      const chokidar = await import('chokidar');
+      chokidar
+        .watch(assetPaths, {
+          ignoreInitial: true,
+          ignored: ignore,
+        })
+        .on('all', async (event, filePath) => {
           const relativePath = path.relative(sourceDirectory, filePath);
           const destinationPath = path.join(outputDirectory, relativePath);
           const isCSSFile = filePath.endsWith('.css');
+          // The compiler emits a JSON file a module imports, and would write it through a symlink into the source.
           const copies = copyAssets || filePath.endsWith('.json');
 
-          // Skip files where destination is newer than source, unless a copy would replace a symlink
-          try {
-            const [srcStat, destStat] = await Promise.all([stat(filePath), lstat(destinationPath)]);
-            if (destStat.mtimeMs >= srcStat.mtimeMs && !(copies && destStat.isSymbolicLink())) return;
+          if (event === 'add') {
+            await mkdir(path.dirname(destinationPath), { recursive: true });
           }
-          catch {}
 
-          await mkdir(path.dirname(destinationPath), { recursive: true });
-
-          if (isCSSFile) {
+          // CSS files: copy with source map for devtools source linking
+          if (isCSSFile && (event === 'add' || event === 'change')) {
             const css = await readFile(filePath, 'utf8');
             const sourceRelativePath = path.relative(path.dirname(destinationPath), filePath).replaceAll('\\', '/');
             const sourceMap = generateCSSSourceMap(css, sourceRelativePath, destinationPath);
             const mapFileName = `${path.basename(destinationPath)}.map`;
-            console.log(`[assets] write: ${filePath} → ${destinationPath}`);
+
             await Promise.all([
               writeFile(destinationPath, `${css}\n/*# sourceMappingURL=${mapFileName} */`),
               writeFile(`${destinationPath}.map`, sourceMap),
             ]);
           }
-          else if (copies) {
-            console.log(`[assets] copy: ${filePath} → ${destinationPath}`);
+          // Other assets: copy or symlink
+          else if (!isCSSFile && copies && (event === 'add' || event === 'change')) {
+            // Never through a symlink an earlier build left there.
             await rm(destinationPath, { force: true });
             await copyFile(filePath, destinationPath);
           }
-          else {
+          else if (!isCSSFile && !copies && event === 'add') {
             const absolutePath = path.join(process.cwd(), filePath);
             try {
               await unlink(destinationPath);
             }
             catch {}
-            console.log(`[assets] symlink: ${filePath} → ${destinationPath}`);
             try {
               await symlink(absolutePath, destinationPath);
             }
@@ -183,63 +163,82 @@ export const build = async ({
               );
             }
           }
-        }));
-      }
-    })(),
 
-    /**
-     * Compile with TypeScript 7, installed as `@typescript/native` (see the TypeScript section of CONTRIBUTING.md)
-     */
+          if (event === 'unlink') {
+            try {
+              await unlink(destinationPath);
+            }
+            catch {}
+            if (isCSSFile) {
+              try {
+                await unlink(`${destinationPath}.map`);
+              }
+              catch {}
+            }
+          }
 
-    (async () => {
-      // Its exports map has no `./bin/tsc`, so find it beside package.json.
-      const tscPath = fileURLToPath(new URL('bin/tsc', import.meta.resolve('@typescript/native/package.json')));
-      // The build only emits: --noCheck skips type checking, so no checker error fails it — a type error, an
-      // unresolved import, or a type imported without `import type` under verbatimModuleSyntax, which leaves the
-      // emitted JavaScript importing a name that does not exist. Syntax and emit errors still fail it. Type-check
-      // with `tsc --noEmit`. --incremental re-emits only what changed since the last build, from the build info it
-      // keeps; it does not notice a deleted output, so delete the output directory to build afresh.
-      // --rewriteRelativeImportExtensions turns `./x.ts` into `./x.js`, which Node can load from JavaScript.
-      const child = spawn(
-        process.execPath,
-        [
-          tscPath,
-          '--project',
-          'tsconfig.json',
-          '--outDir',
-          outputDirectory,
-          '--rootDir',
-          sourceDirectory,
-          '--noCheck',
-          '--incremental',
-          '--rewriteRelativeImportExtensions',
-          '--sourceMap',
-          '--inlineSources',
-          '--declaration',
-          String(declaration),
-          '--declarationMap',
-          String(declaration),
-          ...(watch ? ['--watch', '--preserveWatchOutput'] : []),
-        ],
-        { stdio: 'inherit' },
-      );
-      // A watching compiler outlives a builder stopped by a signal, so pass the signal on, then let it end the
-      // builder as it would have without a listener.
-      if (watch) {
-        for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-          process.once(signal, () => {
-            child.kill(signal);
-            process.kill(process.pid, signal);
-          });
-        }
-      }
-      await new Promise<void>((resolve, reject) => {
-        child.on('error', reject);
-        child.on('close', (code) => {
-          if (code === 0) resolve();
-          else reject(new Error(`TypeScript emit failed (exit code ${code})`));
+          if (event === 'unlinkDir') {
+            await rm(destinationPath, { recursive: true });
+          }
         });
-      });
-    })(),
-  ]);
+    }
+  }
+
+  /**
+   * Compile with TypeScript 7, installed as `@typescript/native` (see the TypeScript section of CONTRIBUTING.md)
+   */
+
+  // Its exports map has no `./bin/tsc`, so find it beside package.json.
+  const tscPath = fileURLToPath(new URL('bin/tsc', import.meta.resolve('@typescript/native/package.json')));
+  // The build only emits: --noCheck skips type checking, so no checker error fails it — a type error, an
+  // unresolved import, or a type imported without `import type` under verbatimModuleSyntax, which leaves the
+  // emitted JavaScript importing a name that does not exist. Syntax and emit errors still fail it. Type-check
+  // with `tsc --noEmit`. --incremental re-emits only what changed since the last build, from the build info it
+  // keeps in the output directory; it does not notice a deleted output file, so delete the output directory to
+  // build afresh. --rewriteRelativeImportExtensions turns `./x.ts` into `./x.js`, which Node can load from
+  // JavaScript. The rest override what a tsconfig may set that would emit no JavaScript, or a different shape of
+  // it: --allowJs compiles JavaScript sources, which the asset step leaves to the compiler.
+  const child = spawn(
+    process.execPath,
+    [
+      tscPath,
+      '--project',
+      'tsconfig.json',
+      '--outDir',
+      outputDirectory,
+      '--rootDir',
+      sourceDirectory,
+      '--noCheck',
+      '--incremental',
+      '--tsBuildInfoFile',
+      path.join(outputDirectory, 'tsconfig.tsbuildinfo'),
+      '--rewriteRelativeImportExtensions',
+      '--allowJs',
+      '--noEmit',
+      'false',
+      '--emitDeclarationOnly',
+      'false',
+      '--sourceMap',
+      '--inlineSourceMap',
+      'false',
+      '--inlineSources',
+      '--declaration',
+      String(declaration),
+      '--declarationMap',
+      String(declaration),
+      ...(watch ? ['--watch', '--preserveWatchOutput'] : []),
+    ],
+    { stdio: 'inherit' },
+  );
+  // A watching compiler would outlive the process that started it, a crash included.
+  const stopCompiler = (): boolean => child.kill();
+  process.on('exit', stopCompiler);
+  await new Promise<void>((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => {
+      process.off('exit', stopCompiler);
+      if (code === 0) resolve();
+      else reject(new Error(`TypeScript emit failed (exit code ${code})`));
+    });
+  });
 };

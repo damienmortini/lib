@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { readFile } from 'fs/promises';
+import { constants } from 'os';
 import path from 'path';
 import { parseArgs } from 'util';
 
@@ -34,18 +35,25 @@ const tsConfig = await findTsConfig(process.cwd());
 
 const sourceDirectory = tsConfig?.compilerOptions?.rootDir?.replace(/\/$/, '') ?? 'src';
 
-// Strict: an option this builder no longer has (`--bundle`, `--format`…) fails rather than doing nothing.
+// Strict: an option this builder no longer has (`--bundle`, `--format`…) fails rather than doing nothing. A `--`
+// is what `pnpm run build -- --watch` passes before the options.
 const { values } = parseArgs({
+  args: process.argv.slice(2).filter(argument => argument !== '--'),
   allowNegative: true,
   options: {
     'help': { type: 'boolean', short: 'h' },
     'output': { type: 'string', short: 'o', default: tsConfig?.compilerOptions?.outDir ?? 'dist' },
     'watch': { type: 'boolean', short: 'w', default: false },
-    'ignore': { type: 'string', default: (tsConfig?.exclude ?? ['**/node_modules/**']).join(',') },
+    'ignore': { type: 'string' },
     'declaration': { type: 'boolean', default: tsConfig?.compilerOptions?.declaration ?? true },
     'copy-assets': { type: 'boolean', default: false },
   },
 });
+
+// A watching build ends on a signal through exit, which lets it stop the compiler it started.
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => process.exit(128 + constants.signals[signal]));
+}
 
 if (values.help) {
   console.log(`
@@ -57,7 +65,7 @@ if (values.help) {
         --help, -h        Show this help message
         --output, -o      Output directory (default: ${values.output})
         --watch, -w       Watch for changes
-        --ignore          Array of glob patterns separated by comma, for assets (default: ${values.ignore})
+        --ignore          Array of glob patterns separated by comma, for assets (default: ${(tsConfig?.exclude ?? ['**/node_modules/**']).toString()})
         --declaration     Generate declaration files (default: ${values.declaration})
         --no-declaration  Skip declaration file generation
         --copy-assets     Copy assets instead of symlinking
@@ -69,7 +77,8 @@ await build({
   entryFiles: tsConfig?.include,
   outputDirectory: values.output,
   watch: values.watch,
-  ignore: values.ignore.split(','),
+  // Split only what the command line gave: a tsconfig pattern may hold a comma (`**/*.{png,psd}`).
+  ignore: values.ignore?.split(',') ?? tsConfig?.exclude ?? ['**/node_modules/**'],
   declaration: values.declaration,
   copyAssets: values['copy-assets'],
   sourceDirectory,
