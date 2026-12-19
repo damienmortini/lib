@@ -1,6 +1,6 @@
 import { match, ok, rejects, strictEqual } from 'node:assert';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -81,6 +81,23 @@ describe('declaration emit', () => {
     strictEqual(await readFile(join(root, 'src', 'data.json'), 'utf8'), json);
     ok(await readFile(join(root, 'dist', 'data.json'), 'utf8'));
   });
+
+  // An older build symlinked such a file into the output: neither the compiler nor a copy may write through it.
+  for (const imported of [true, false]) {
+    it(`replaces an older build's symlink to a JSON source ${imported ? 'the compiler emits' : 'kept as an asset'}`, async () => {
+      const root = await createFixture(imported ? 'import data from \'./data.json\' with { type: \'json\' };\nexport default data;\n' : 'export const value = 1;\n');
+      const json = '{ "spaced":   1 }\n';
+      await writeFile(join(root, 'src', 'data.json'), json);
+      await mkdir(join(root, 'dist'));
+      await symlink(join(root, 'src', 'data.json'), join(root, 'dist', 'data.json'));
+      process.chdir(root);
+
+      await build();
+
+      strictEqual(await readFile(join(root, 'src', 'data.json'), 'utf8'), json);
+      strictEqual((await lstat(join(root, 'dist', 'data.json'))).isSymbolicLink(), false);
+    });
+  }
 
   it('builds from a directory-style include', async () => {
     const root = await createFixture('export const value = 1;\n');
