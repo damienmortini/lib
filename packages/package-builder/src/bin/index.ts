@@ -2,7 +2,6 @@
 
 import { readFile } from 'fs/promises';
 import { constants } from 'os';
-import path from 'path';
 import { parseArgs } from 'util';
 
 import { build } from '../index.js';
@@ -17,21 +16,11 @@ type TsConfigJson = {
   };
 };
 
-// Find and parse tsconfig.json (JSONC) walking up from cwd — only walks up on file-not-found
-const findTsConfig = async (dir: string): Promise<TsConfigJson | undefined> => {
-  try {
-    const text = await readFile(path.join(dir, 'tsconfig.json'), 'utf8');
-    return JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')) as TsConfigJson;
-  }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
-    const parent = path.dirname(dir);
-    if (parent === dir) return undefined;
-    return findTsConfig(parent);
-  }
-};
-
-const tsConfig = await findTsConfig(process.cwd());
+// The tsconfig.json (JSONC) the compiler builds through, in the working directory
+const tsConfig = await readFile('tsconfig.json', 'utf8').then(
+  text => JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')) as TsConfigJson,
+  () => undefined,
+);
 
 const sourceDirectory = tsConfig?.compilerOptions?.rootDir?.replace(/\/$/, '') ?? 'src';
 

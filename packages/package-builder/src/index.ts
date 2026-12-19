@@ -1,8 +1,9 @@
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import fastGlob from 'fast-glob';
 import { copyFile, lstat, mkdir, readFile, rm, stat, symlink, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { promisify } from 'util';
 
 /**
  * Generate a simple 1:1 CSS source map
@@ -25,9 +26,10 @@ const generateCSSSourceMap = (css: string, sourceFile: string, destFile: string)
 };
 
 /**
- * Compile the package with the TypeScript compiler, through its tsconfig, and copy or symlink every other file
- * under the source directory beside the output. With `watch`, both keep running, and the promise settles only
- * when the compiler stops.
+ * Compile the package with the TypeScript compiler, through `tsconfig.json` in the working directory, and copy or
+ * symlink every other file under the source directory beside the output. `entryFiles` and `ignore` select those
+ * files; what the compiler reads is the tsconfig's to say. With `watch`, both keep running, and the promise settles
+ * only when the compiler stops.
  */
 export const build = async ({
   entryFiles,
@@ -46,6 +48,63 @@ export const build = async ({
   copyAssets?: boolean;
   sourceDirectory?: string;
 } = {}): Promise<void> => {
+  // TypeScript 7, installed as `@typescript/native` (see the TypeScript section of CONTRIBUTING.md). Its exports
+  // map has no `./bin/tsc`, so find it beside package.json.
+  const tscPath = fileURLToPath(new URL('bin/tsc', import.meta.resolve('@typescript/native/package.json')));
+  // The build only emits: --noCheck skips type checking, so no checker error fails it — a type error, an
+  // unresolved import, or a type imported without `import type` under verbatimModuleSyntax, which leaves the
+  // emitted JavaScript importing a name that does not exist. Syntax and emit errors still fail it. Type-check
+  // with `tsc --noEmit`. --incremental re-emits only what changed since the last build, from the build info it
+  // keeps in the output directory; it does not notice a deleted output file, so delete the output directory to
+  // build afresh. --rewriteRelativeImportExtensions turns `./x.ts` into `./x.js`, which Node can load from
+  // JavaScript. The rest override what a tsconfig may set that would emit no JavaScript, or another shape of it.
+  const compilerArguments = [
+    tscPath,
+    '--project',
+    'tsconfig.json',
+    '--outDir',
+    outputDirectory,
+    '--rootDir',
+    sourceDirectory,
+    '--noCheck',
+    '--incremental',
+    '--tsBuildInfoFile',
+    path.join(outputDirectory, 'tsconfig.tsbuildinfo'),
+    '--rewriteRelativeImportExtensions',
+    '--noEmit',
+    'false',
+    '--emitDeclarationOnly',
+    'false',
+    '--sourceMap',
+    '--inlineSourceMap',
+    'false',
+    '--inlineSources',
+    '--declaration',
+    String(declaration),
+    '--declarationMap',
+    String(declaration),
+  ];
+
+  // What the compiler reads it emits itself — JavaScript under `allowJs`, an imported JSON file — so none of it is
+  // an asset, nor a source map beside it, which the compiler writes too.
+  const { stdout } = await promisify(execFile)(process.execPath, [...compilerArguments, '--listFilesOnly'], {
+    maxBuffer: 64 * 1024 * 1024,
+  }).catch((error: { stdout?: string }) => {
+    throw new Error(`TypeScript could not read the project:\n${error.stdout ?? ''}`, { cause: error });
+  });
+  const compiledPaths = new Set(stdout.split('\n').filter(Boolean).map(filePath => path.resolve(filePath)));
+  const isCompiled = (filePath: string): boolean => compiledPaths.has(path.resolve(filePath));
+  const isInSourceDirectory = (filePath: string): boolean => !path.relative(sourceDirectory, filePath).startsWith('..');
+
+  // An earlier build may have symlinked a file the compiler now emits: it would write through that link into the
+  // source.
+  await Promise.all([...compiledPaths].filter(isInSourceDirectory).flatMap((filePath) => {
+    const destinationPath = path.join(outputDirectory, path.relative(sourceDirectory, filePath));
+    return [destinationPath, `${destinationPath}.map`];
+  }).map(async (destinationPath) => {
+    if ((await lstat(destinationPath).catch(() => undefined))?.isSymbolicLink()) await unlink(destinationPath);
+  }));
+
   // A pattern naming a directory means everything under it, as in a tsconfig `include`.
   const resolvedEntryFiles = await Promise.all((entryFiles ?? [`${sourceDirectory}/**/*`]).map(async (pattern) => {
     if (fastGlob.isDynamicPattern(pattern)) return pattern;
@@ -53,25 +112,24 @@ export const build = async ({
     return isDirectory ? `${pattern.replace(/\/+$/, '')}/**/*` : pattern;
   }));
   // The compiler lays the output out as the source directory is, so assets follow that layout, and a file outside
-  // it has no place there (`"include": ["src", "types"]` only feeds the type checker). Whatever the compiler
-  // reads — TypeScript, and JavaScript under `allowJs` — is no asset.
+  // it has no place there (`"include": ["src", "types"]` only feeds the type checker). TypeScript is never an asset.
   const assetPaths = (await fastGlob(resolvedEntryFiles, { ignore })).filter((filePath) => {
-    return !path.relative(sourceDirectory, filePath).startsWith('..') && !/\.[cm]?[jt]sx?$/.test(filePath);
+    return isInSourceDirectory(filePath)
+      && !/\.[cm]?tsx?$/.test(filePath)
+      && !isCompiled(filePath)
+      && !(filePath.endsWith('.map') && isCompiled(filePath.slice(0, -'.map'.length)));
   });
 
-  // Assets first, so the compiler never emits through a symlink an earlier build left where a copy now goes.
   if (assetPaths.length > 0) {
     await Promise.all(assetPaths.map(async (filePath) => {
       const relativePath = path.relative(sourceDirectory, filePath);
       const destinationPath = path.join(outputDirectory, relativePath);
       const isCSSFile = filePath.endsWith('.css');
-      const copies = copyAssets || filePath.endsWith('.json');
 
-      // Skip files where destination is newer than source, unless a copy would replace a symlink
+      // Skip files where destination is newer than source
       try {
-        const [sourceStats, destinationStats] = await Promise.all([stat(filePath), stat(destinationPath)]);
-        const replacesSymlink = copies && (await lstat(destinationPath)).isSymbolicLink();
-        if (destinationStats.mtimeMs >= sourceStats.mtimeMs && !replacesSymlink) return;
+        const [srcStat, destStat] = await Promise.all([stat(filePath), stat(destinationPath)]);
+        if (destStat.mtimeMs >= srcStat.mtimeMs) return;
       }
       catch {}
 
@@ -88,9 +146,8 @@ export const build = async ({
           writeFile(`${destinationPath}.map`, sourceMap),
         ]);
       }
-      else if (copies) {
+      else if (copyAssets) {
         console.log(`[assets] copy: ${filePath} → ${destinationPath}`);
-        await rm(destinationPath, { force: true });
         await copyFile(filePath, destinationPath);
       }
       else {
@@ -122,8 +179,6 @@ export const build = async ({
           const relativePath = path.relative(sourceDirectory, filePath);
           const destinationPath = path.join(outputDirectory, relativePath);
           const isCSSFile = filePath.endsWith('.css');
-          // The compiler emits a JSON file a module imports, and would write it through a symlink into the source.
-          const copies = copyAssets || filePath.endsWith('.json');
 
           if (event === 'add') {
             await mkdir(path.dirname(destinationPath), { recursive: true });
@@ -142,12 +197,10 @@ export const build = async ({
             ]);
           }
           // Other assets: copy or symlink
-          else if (!isCSSFile && copies && (event === 'add' || event === 'change')) {
-            // Never through a symlink an earlier build left there.
-            await rm(destinationPath, { force: true });
+          else if (!isCSSFile && copyAssets && (event === 'add' || event === 'change')) {
             await copyFile(filePath, destinationPath);
           }
-          else if (!isCSSFile && !copies && event === 'add') {
+          else if (!isCSSFile && !copyAssets && event === 'add') {
             const absolutePath = path.join(process.cwd(), filePath);
             try {
               await unlink(destinationPath);
@@ -184,50 +237,9 @@ export const build = async ({
     }
   }
 
-  /**
-   * Compile with TypeScript 7, installed as `@typescript/native` (see the TypeScript section of CONTRIBUTING.md)
-   */
-
-  // Its exports map has no `./bin/tsc`, so find it beside package.json.
-  const tscPath = fileURLToPath(new URL('bin/tsc', import.meta.resolve('@typescript/native/package.json')));
-  // The build only emits: --noCheck skips type checking, so no checker error fails it — a type error, an
-  // unresolved import, or a type imported without `import type` under verbatimModuleSyntax, which leaves the
-  // emitted JavaScript importing a name that does not exist. Syntax and emit errors still fail it. Type-check
-  // with `tsc --noEmit`. --incremental re-emits only what changed since the last build, from the build info it
-  // keeps in the output directory; it does not notice a deleted output file, so delete the output directory to
-  // build afresh. --rewriteRelativeImportExtensions turns `./x.ts` into `./x.js`, which Node can load from
-  // JavaScript. The rest override what a tsconfig may set that would emit no JavaScript, or a different shape of
-  // it: --allowJs compiles JavaScript sources, which the asset step leaves to the compiler.
   const child = spawn(
     process.execPath,
-    [
-      tscPath,
-      '--project',
-      'tsconfig.json',
-      '--outDir',
-      outputDirectory,
-      '--rootDir',
-      sourceDirectory,
-      '--noCheck',
-      '--incremental',
-      '--tsBuildInfoFile',
-      path.join(outputDirectory, 'tsconfig.tsbuildinfo'),
-      '--rewriteRelativeImportExtensions',
-      '--allowJs',
-      '--noEmit',
-      'false',
-      '--emitDeclarationOnly',
-      'false',
-      '--sourceMap',
-      '--inlineSourceMap',
-      'false',
-      '--inlineSources',
-      '--declaration',
-      String(declaration),
-      '--declarationMap',
-      String(declaration),
-      ...(watch ? ['--watch', '--preserveWatchOutput'] : []),
-    ],
+    [...compilerArguments, ...(watch ? ['--watch', '--preserveWatchOutput'] : [])],
     { stdio: 'inherit' },
   );
   // A watching compiler would outlive the process that started it, a crash included.
