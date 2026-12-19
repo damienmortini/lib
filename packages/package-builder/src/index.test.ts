@@ -65,7 +65,9 @@ describe('declaration emit', () => {
   // the event loop end the process on its own, so a surviving handle shows up as no exit at
   // all rather than as a failure; `process.exitCode` is what keeps that exit natural.
   it('fails the build and still lets the process exit', async () => {
-    const root = await createFixture('export const count: number = \'not a number\';\n');
+    // A declaration-emit error (TS4094: an exported anonymous class with a private member), not a
+    // type error: the build skips type checking, so only syntax and emit errors fail it.
+    const root = await createFixture('export const Counter = class {\n  private count = 0;\n};\n');
     const entry = new URL('./index.ts', import.meta.url).href;
     const script = `const { build } = await import(${JSON.stringify(entry)});
 let rejected = false;

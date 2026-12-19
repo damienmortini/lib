@@ -272,7 +272,9 @@ export const build = async ({
                         const tscPath = fileURLToPath(new URL('bin/tsc', import.meta.resolve('@typescript/native/package.json')));
                         // Compile via the package tsconfig (-p) so module/resolution settings are honoured
                         // and --incremental stays valid. Await it and surface failures so missing or broken
-                        // declarations fail the build instead of being silently dropped.
+                        // declarations fail the build instead of being silently dropped. The build only
+                        // emits: --noCheck skips type checking, so a type error does not fail it; syntax and
+                        // declaration-emit errors still do. Type-check with `tsc --noEmit`.
                         await new Promise<void>((resolve, reject) => {
                           const child = spawn(
                             process.execPath,
@@ -284,6 +286,7 @@ export const build = async ({
                               '--declaration',
                               '--declarationMap',
                               '--skipLibCheck',
+                              '--noCheck',
                               '--outDir',
                               outputDirectory,
                               '--rootDir',
