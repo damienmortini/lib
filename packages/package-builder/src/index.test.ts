@@ -58,6 +58,15 @@ describe('declaration emit', () => {
     ok(await readFile(join(root, 'dist', 'index.js'), 'utf8'));
   });
 
+  it('emits declarations despite a type error', async () => {
+    const root = await createFixture('export const count: number = \'not a number\';\n');
+    process.chdir(root);
+
+    await build({ platform: 'node' });
+
+    match(await readFile(join(root, 'dist', 'index.d.ts'), 'utf8'), /declare const count: number/);
+  });
+
   // In a child process rather than in-process, because the failure this guards is the build
   // never ending: esbuild holds a service child process open for a context, and until that
   // context was disposed on the failing path too, a rejected build left the service running
