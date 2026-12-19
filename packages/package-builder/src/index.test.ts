@@ -1,4 +1,4 @@
-import { match, ok, strictEqual } from 'node:assert';
+import { match, ok, rejects, strictEqual } from 'node:assert';
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -56,6 +56,42 @@ describe('declaration emit', () => {
     const declaration = await readFile(join(root, 'dist', 'index.d.ts'), 'utf8');
     match(declaration, /declare function add\(first: number, second: number\): number/);
     ok(await readFile(join(root, 'dist', 'index.js'), 'utf8'));
+  });
+
+  it('builds from a directory-style include', async () => {
+    const root = await createFixture('export const value = 1;\n');
+    process.chdir(root);
+
+    await build({ entryFiles: ['src'], platform: 'node' });
+
+    ok(await readFile(join(root, 'dist', 'index.js'), 'utf8'));
+    match(await readFile(join(root, 'dist', 'index.d.ts'), 'utf8'), /declare const value = 1/);
+  });
+
+  it('keeps the output layout when a directory of declarations sits beside a glob', async () => {
+    const root = await createFixture('export const value = 1;\n');
+    await mkdir(join(root, 'types'));
+    await writeFile(join(root, 'types', 'global.d.ts'), 'declare const injected: string;\n');
+    process.chdir(root);
+
+    await build({ entryFiles: ['src/**/*', 'types'], platform: 'node' });
+
+    ok(await readFile(join(root, 'dist', 'index.js'), 'utf8'));
+    await rejects(readFile(join(root, 'dist', 'types', 'global.d.js'), 'utf8'));
+  });
+
+  it('keeps the output layout when a declaration sits above the only source folder', async () => {
+    const root = await createFixture('');
+    await rm(join(root, 'src', 'index.ts'));
+    await writeFile(join(root, 'src', 'global.d.ts'), 'declare const injected: string;\n');
+    await mkdir(join(root, 'src', 'components'));
+    await writeFile(join(root, 'src', 'components', 'index.ts'), 'export const value = 1;\n');
+    process.chdir(root);
+
+    await build({ entryFiles: ['src'], platform: 'node' });
+
+    ok(await readFile(join(root, 'dist', 'components', 'index.js'), 'utf8'));
+    ok(await readFile(join(root, 'dist', 'components', 'index.d.ts'), 'utf8'));
   });
 
   it('emits declarations despite a type error', async () => {

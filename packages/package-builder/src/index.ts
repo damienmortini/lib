@@ -49,8 +49,17 @@ export const build = async ({
   sourceDirectory?: string;
 } = {}) => {
   try {
-    const resolvedEntryFiles = entryFiles ?? [`${sourceDirectory}/**/*`];
-    const allFilePaths = await fastGlob(resolvedEntryFiles, { ignore });
+    // A pattern naming a directory means everything under it, as in a tsconfig `include`.
+    const resolvedEntryFiles = await Promise.all((entryFiles ?? [`${sourceDirectory}/**/*`]).map(async (pattern) => {
+      if (fastGlob.isDynamicPattern(pattern)) return pattern;
+      const isDirectory = await stat(pattern).then(stats => stats.isDirectory(), () => false);
+      return isDirectory ? `${pattern.replace(/\/+$/, '')}/**/*` : pattern;
+    }));
+    // Declarations outside the source directory only feed the type checker (`"include": ["src", "types"]`):
+    // building them would move the common base of the output above the source directory.
+    const allFilePaths = (await fastGlob(resolvedEntryFiles, { ignore })).filter((filePath) => {
+      return !filePath.endsWith('.d.ts') || !path.relative(sourceDirectory, filePath).startsWith('..');
+    });
 
     if (allFilePaths.length === 0) {
       throw new Error(`No entry files found for ${resolvedEntryFiles}`);
@@ -255,6 +264,8 @@ export const build = async ({
           sourcemap: true,
           target: 'esnext',
           outdir: outputDirectory,
+          // esbuild otherwise resolves against the working directory its service started in.
+          absWorkingDir: process.cwd(),
           write: watch,
           logLevel: 'info',
           // external: bundle ? ['*.css'] : undefined,

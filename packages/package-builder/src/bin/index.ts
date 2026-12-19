@@ -54,7 +54,7 @@ for (const [index, value] of args.entries()) {
 
       Options:
         --help, -h        Show this help message
-        --input, -i       Entry file as a glob pattern, can be an array of glob patterns separated by comma (default: ${(entryFiles ?? [`${sourceDirectory}/**/*`]).toString()})
+        --input, -i       Entry file or directory as a glob pattern, can be an array of glob patterns separated by comma (default: ${(entryFiles ?? [`${sourceDirectory}/**/*`]).toString()})
         --output, -o      Output directory (default: ${outputDirectory})
         --watch, -w       Watch for changes
         --format -f       Output format 'iife' | 'cjs' | 'esm' (default: ${format})
