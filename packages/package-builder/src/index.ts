@@ -55,8 +55,11 @@ export const build = async ({
       const isDirectory = await stat(pattern).then(stats => stats.isDirectory(), () => false);
       return isDirectory ? `${pattern.replace(/\/+$/, '')}/**/*` : pattern;
     }));
-    // Declaration files are never built or copied: tsc emits the declarations from the sources.
-    const allFilePaths = await fastGlob(resolvedEntryFiles, { ignore: [...ignore, '**/*.d.ts'] });
+    // Declarations outside the source directory only feed the type checker (`"include": ["src", "types"]`):
+    // building them would move the common base of the output above the source directory.
+    const allFilePaths = (await fastGlob(resolvedEntryFiles, { ignore })).filter((filePath) => {
+      return !filePath.endsWith('.d.ts') || !path.relative(sourceDirectory, filePath).startsWith('..');
+    });
 
     if (allFilePaths.length === 0) {
       throw new Error(`No entry files found for ${resolvedEntryFiles}`);
