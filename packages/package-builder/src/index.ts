@@ -272,7 +272,11 @@ export const build = async ({
                         const tscPath = fileURLToPath(new URL('bin/tsc', import.meta.resolve('@typescript/native/package.json')));
                         // Compile via the package tsconfig (-p) so module/resolution settings are honoured
                         // and --incremental stays valid. Await it and surface failures so missing or broken
-                        // declarations fail the build instead of being silently dropped.
+                        // declarations fail the build instead of being silently dropped. The build only
+                        // emits: --noCheck skips type checking, so no checker error fails it — a type error, an
+                        // unresolved import, or a type imported without `import type` under verbatimModuleSyntax,
+                        // which leaves the emitted JavaScript importing a name that does not exist. Syntax and
+                        // declaration-emit errors still fail it. Type-check with `tsc --noEmit`.
                         await new Promise<void>((resolve, reject) => {
                           const child = spawn(
                             process.execPath,
@@ -284,6 +288,7 @@ export const build = async ({
                               '--declaration',
                               '--declarationMap',
                               '--skipLibCheck',
+                              '--noCheck',
                               '--outDir',
                               outputDirectory,
                               '--rootDir',
