@@ -92,7 +92,7 @@ export const build = async ({
   }).catch((error: { stdout?: string }) => {
     throw new Error(`TypeScript could not read the project:\n${error.stdout ?? ''}`, { cause: error });
   });
-  const compiledPaths = new Set(stdout.split('\n').filter(Boolean).map(filePath => path.resolve(filePath)));
+  const compiledPaths = new Set(stdout.split(/\r?\n/).filter(Boolean).map(filePath => path.resolve(filePath)));
   const isCompiled = (filePath: string): boolean => compiledPaths.has(path.resolve(filePath));
   const isInSourceDirectory = (filePath: string): boolean => !path.relative(sourceDirectory, filePath).startsWith('..');
 
@@ -119,6 +119,9 @@ export const build = async ({
       && !isCompiled(filePath)
       && !(filePath.endsWith('.map') && isCompiled(filePath.slice(0, -'.map'.length)));
   });
+  // A file the compiler may come to read — once a module imports it — is copied: the compiler would write through
+  // a symlink into the source.
+  const isCopied = (filePath: string): boolean => copyAssets || /\.(json|[cm]?jsx?)$/.test(filePath);
 
   if (assetPaths.length > 0) {
     await Promise.all(assetPaths.map(async (filePath) => {
@@ -126,10 +129,11 @@ export const build = async ({
       const destinationPath = path.join(outputDirectory, relativePath);
       const isCSSFile = filePath.endsWith('.css');
 
-      // Skip files where destination is newer than source
+      // Skip files where destination is newer than source, unless a copy replaces a symlink
       try {
-        const [srcStat, destStat] = await Promise.all([stat(filePath), stat(destinationPath)]);
-        if (destStat.mtimeMs >= srcStat.mtimeMs) return;
+        const [sourceStats, destinationStats] = await Promise.all([stat(filePath), stat(destinationPath)]);
+        const replacesSymlink = isCopied(filePath) && (await lstat(destinationPath)).isSymbolicLink();
+        if (destinationStats.mtimeMs >= sourceStats.mtimeMs && !replacesSymlink) return;
       }
       catch {}
 
@@ -146,8 +150,9 @@ export const build = async ({
           writeFile(`${destinationPath}.map`, sourceMap),
         ]);
       }
-      else if (copyAssets) {
+      else if (isCopied(filePath)) {
         console.log(`[assets] copy: ${filePath} → ${destinationPath}`);
+        await rm(destinationPath, { force: true });
         await copyFile(filePath, destinationPath);
       }
       else {
@@ -197,10 +202,11 @@ export const build = async ({
             ]);
           }
           // Other assets: copy or symlink
-          else if (!isCSSFile && copyAssets && (event === 'add' || event === 'change')) {
+          else if (!isCSSFile && isCopied(filePath) && (event === 'add' || event === 'change')) {
+            await rm(destinationPath, { force: true });
             await copyFile(filePath, destinationPath);
           }
-          else if (!isCSSFile && !copyAssets && event === 'add') {
+          else if (!isCSSFile && !isCopied(filePath) && event === 'add') {
             const absolutePath = path.join(process.cwd(), filePath);
             try {
               await unlink(destinationPath);
