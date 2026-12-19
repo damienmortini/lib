@@ -49,7 +49,12 @@ export const build = async ({
   sourceDirectory?: string;
 } = {}) => {
   try {
-    const resolvedEntryFiles = entryFiles ?? [`${sourceDirectory}/**/*`];
+    // A pattern naming a directory means everything under it, as in a tsconfig `include`.
+    const resolvedEntryFiles = await Promise.all((entryFiles ?? [`${sourceDirectory}/**/*`]).map(async (pattern) => {
+      if (fastGlob.isDynamicPattern(pattern)) return pattern;
+      const isDirectory = await stat(pattern).then(stats => stats.isDirectory(), () => false);
+      return isDirectory ? `${pattern.replace(/\/+$/, '')}/**/*` : pattern;
+    }));
     const allFilePaths = await fastGlob(resolvedEntryFiles, { ignore });
 
     if (allFilePaths.length === 0) {

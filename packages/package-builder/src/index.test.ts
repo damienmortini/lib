@@ -58,6 +58,15 @@ describe('declaration emit', () => {
     ok(await readFile(join(root, 'dist', 'index.js'), 'utf8'));
   });
 
+  it('builds from a directory-style include', async () => {
+    const root = await createFixture('export const value = 1;\n');
+    process.chdir(root);
+
+    await build({ entryFiles: ['src'], platform: 'node' });
+
+    match(await readFile(join(root, 'dist', 'index.d.ts'), 'utf8'), /declare const value = 1/);
+  });
+
   it('emits declarations despite a type error', async () => {
     const root = await createFixture('export const count: number = \'not a number\';\n');
     process.chdir(root);
