@@ -980,11 +980,15 @@ export class Server {
           const fileContent = await readFile(responseFilePath, {
             encoding: 'utf-8',
           });
-          // Where the scripts go: past all that may precede the <head> tag, so a
-          // comment naming the tag is not taken for it, then past the tag and a
-          // leading <meta charset> when the page has them.
-          const pageStart = /^(?:\s|<!--[\s\S]*?-->|<!doctype[^>]*>|<html(?:\s[^>]*)?>)*(<head(?:\s[^>]*)?>(?:\s*<meta\s+charset[^>]*>)?)?/i;
-          const hasHead = Boolean(pageStart.exec(fileContent)?.[1]);
+          // The scripts go after the <head> tag, one named in a comment aside, and
+          // a leading <meta charset>. Without the tag they go first, though after a
+          // leading doctype, which anything ahead of it would turn off.
+          const headStart = fileContent
+            .matchAll(/<!--(?:-?>|[\s\S]*?-->)|<head(?:\s[^>]*)?>(?:\s*<meta\s+charset[^>]*>)?/gi)
+            .find(([match]) => !match.startsWith('<!--'));
+          const scriptsIndex = headStart
+            ? headStart.index + headStart[0].length
+            : fileContent.match(/^\s*<!doctype[^>]*>/i)?.[0].length ?? 0;
           const scripts: string[] = [];
           if (resolveModules) {
             const pageServedPath = `${servedRoot.slice(0, -1)}${filePath.slice(rootDirectory.length)}`;
@@ -994,7 +998,7 @@ export class Server {
               scripts.push(`<script type="importmap">${JSON.stringify(importMap)}</script>`);
             }
           }
-          if (watch && hasHead) {
+          if (watch && headStart) {
             scripts.push(`<script>
 (function () {
   let forceReload = false;
@@ -1028,7 +1032,7 @@ export class Server {
 })();
 </script>`);
           }
-          const pageContent = fileContent.replace(pageStart, match => [match, ...scripts].join('\n'));
+          const pageContent = [fileContent.slice(0, scriptsIndex), ...scripts].join('\n') + fileContent.slice(scriptsIndex);
           // The transformed page is small and cheap to assemble (the import map
           // is cached above), so it is hashed per request rather than memoized.
           sendCachedBody(stream, headers, responseHeaders, { body: pageContent, etag: contentEtag(pageContent) });
