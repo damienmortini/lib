@@ -9,8 +9,9 @@ beyond the one command below that logs in, publishes and logs out.
 
 Every pull request that changes a published package bumps its version (the `Version bump`
 workflow enforces it), so a release is whatever on `main` is ahead of npm. Once the change is
-committed, `pnpm run bump` gives a patch version to every package it touched; run it once, since
-a second run bumps them again.
+committed, `pnpm run bump` gives a patch version to every package it touched and to those that
+depend on one, since a published version pins its siblings exactly. Run it once: a second run
+bumps them all again.
 `pnpm -r publish` publishes exactly the packages whose version the registry does not have
 yet, rewrites `workspace:*` dependencies to real versions (`npm publish` would ship them
 literally), and answers the registry's two-factor challenge with an approval URL instead of

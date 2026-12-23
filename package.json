@@ -9,7 +9,7 @@
     "build:watch": "pnpm -r run build -- --watch",
     "prepare": "git config core.hooksPath hooks",
     "serve": "server",
-    "bump": "pnpm --filter '[origin/main]' --filter '!@damienmortini/lib' version patch --no-git-tag-version",
+    "bump": "pnpm --filter-prod '...[origin/main]' --filter '!@damienmortini/lib' version patch --no-git-tag-version",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "clean": "git clean -fdX",
