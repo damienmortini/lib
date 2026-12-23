@@ -971,29 +971,35 @@ export class Server {
 
         /**
          * HTML pages get the generated import map (resolveModules) and the
-         * live-reload socket (watch) — two independent transforms.
+         * live-reload client (watch) — two independent scripts, inserted together
+         * at the top of the <head>: a page's own
+         * <meta http-equiv="Content-Security-Policy"> does not apply to what
+         * precedes it, so both run even where it refuses inline scripts.
          */
         if ((watch || resolveModules) && fileExtension === '.html') {
-          let fileContent = await readFile(responseFilePath, {
+          const fileContent = await readFile(responseFilePath, {
             encoding: 'utf-8',
           });
+          // The scripts go after the <head> tag, one named in a comment aside, and
+          // a leading <meta charset>. Without the tag they go first, though after a
+          // leading doctype, which anything ahead of it would turn off.
+          const headStart = fileContent
+            .matchAll(/<!--(?:-?>|[\s\S]*?-->)|<head(?:\s[^>]*)?>(?:\s*<meta\s+charset[^>]*>)?/gi)
+            .find(([match]) => !match.startsWith('<!--'));
+          const scriptsIndex = headStart
+            ? headStart.index + headStart[0].length
+            : fileContent.match(/^\s*<!doctype[^>]*>/i)?.[0].length ?? 0;
+          const scripts: string[] = [];
           if (resolveModules) {
             const pageServedPath = `${servedRoot.slice(0, -1)}${filePath.slice(rootDirectory.length)}`;
             const importMap = await getImportMap(fileContent, pageServedPath, responseFilePath, servedRoot);
+            // The map must precede every module script.
             if (Object.keys(importMap.imports).length) {
-              const importMapScript = `<script type="importmap">${JSON.stringify(importMap)}</script>`;
-              // The map must precede every module script, but follows a leading
-              // <meta charset>; fall back to prepending when the page has no <head>.
-              const headStart = /<head(\s[^>]*)?>(\s*<meta\s+charset[^>]*>)?/;
-              fileContent = headStart.test(fileContent)
-                ? fileContent.replace(headStart, match => `${match}\n${importMapScript}`)
-                : `${importMapScript}\n${fileContent}`;
+              scripts.push(`<script type="importmap">${JSON.stringify(importMap)}</script>`);
             }
           }
-          if (watch) {
-            fileContent = fileContent.replace(
-              '</head>',
-              `<script>
+          if (watch && headStart) {
+            scripts.push(`<script>
 (function () {
   let forceReload = false;
   let serverState = null;
@@ -1024,13 +1030,12 @@ export class Server {
     serverState = event.data;
   });
 })();
-</script>
-</head>`,
-            );
+</script>`);
           }
+          const pageContent = [fileContent.slice(0, scriptsIndex), ...scripts].join('\n') + fileContent.slice(scriptsIndex);
           // The transformed page is small and cheap to assemble (the import map
           // is cached above), so it is hashed per request rather than memoized.
-          sendCachedBody(stream, headers, responseHeaders, { body: fileContent, etag: contentEtag(fileContent) });
+          sendCachedBody(stream, headers, responseHeaders, { body: pageContent, etag: contentEtag(pageContent) });
         }
         else if (sourceFilePath?.endsWith('.ts')) {
           // Rewritten bodies embed servedRoot, so the cache key carries it too —
