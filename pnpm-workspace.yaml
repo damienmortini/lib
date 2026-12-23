@@ -18,15 +18,3 @@ packages:
   - "packages/**"
 allowBuilds:
   esbuild: true
-  # nx persists only as a transitive dependency of lerna (used internally for its
-  # project graph); we no longer use nx for build orchestration (build = pnpm -r).
-  nx: true
-# Force patched versions of vulnerable transitive dependencies (Dependabot
-# alerts) that parents' pinned ranges would otherwise hold back.
-overrides:
-  # depcheck calls minimatch's default export, which minimatch 9 removed.
-  'depcheck>minimatch': '^7.4.9'
-  'glob@>=13.0.5 <14.0.6': '^14.0.6'
-  'minimatch@>=7.0.0 <11.0.10': '^11.0.10'
-  'semver@>=7.0.0 <7.8.6': '^7.8.6'
-  'tar@>=7.0.0 <7.5.24': '^7.5.24'

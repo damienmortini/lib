@@ -8,13 +8,16 @@ not as a repository secret, not in an environment variable, and not in the user 
 beyond the one command below that logs in, publishes and logs out.
 
 Every pull request that changes a published package bumps its version (the `Version bump`
-workflow enforces it), so a release is whatever on `main` is ahead of npm.
+workflow enforces it), so a release is whatever on `main` is ahead of npm. Once the change is
+committed, `pnpm run bump` gives a patch version to every package it touched and to those that
+depend on one, since a published version pins its siblings exactly. Run it once: a second run
+bumps them all again.
 `pnpm -r publish` publishes exactly the packages whose version the registry does not have
 yet, rewrites `workspace:*` dependencies to real versions (`npm publish` would ship them
 literally), and answers the registry's two-factor challenge with an approval URL instead of
-a typed one-time password. Like `lerna publish`, it refuses that challenge without a
-terminal, so an agent runs it under `script`, which gives it a pseudo-terminal — and runs
-`npm login` the same way, so the maintainer only opens links.
+a typed one-time password. It refuses that challenge without a terminal, so an agent runs
+it under `script`, which gives it a pseudo-terminal — and runs `npm login` the same way, so
+the maintainer only opens links.
 
 1. Build exactly what is on `main`, in a fresh detached worktree:
 
