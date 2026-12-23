@@ -151,7 +151,8 @@ The live-reload client is injected right after the import map, at the top of the
 `<head>`; a page with no `<head>` tag gets no live reload. A
 `<meta http-equiv="Content-Security-Policy">` does not apply to what precedes it,
 so a page that refuses inline scripts with one needs no hash or nonce for either.
-Only a leading `<meta charset>` may come before the policy.
+The connection live reload opens still falls under the policy's `connect-src`, or
+its `default-src` without one, which must allow `'self'`.
 
 A policy sent as a response header, by a proxy for instance, applies to the whole
 page, injected scripts included.

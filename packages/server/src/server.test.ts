@@ -240,7 +240,7 @@ describe('forwarded prefix', () => {
     );
     await writeFile(
       join(fixturePath, 'policy.html'),
-      '<html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="script-src \'self\'"><script type="module" src="/module.js"></script></head></html>',
+      '<!doctype html><!-- <head> --><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="script-src \'self\'"><script type="module" src="/module.js"></script></head></html>',
     );
     server = new Server({ rootPath: fixturePath, watch: true, resolveModules: true, port: 0 });
     basedServer = new Server({ rootPath: fixturePath, watch: true, base: 'mounted', port: 0 });
@@ -300,6 +300,7 @@ describe('forwarded prefix', () => {
     const policyIndex = body.indexOf('<meta http-equiv="Content-Security-Policy"');
     ok(importMapIndex !== -1 && importMapIndex < liveReloadIndex, 'expected the live-reload client after the import map');
     ok(liveReloadIndex < policyIndex, 'expected the live-reload client before the policy');
+    ok(body.startsWith('<!doctype html><!-- <head> --><html><head><meta charset="UTF-8">'), 'expected the scripts in the <head>, not in a comment naming it');
   });
 
   it('synthesizes a package.json for a subpath export under a root outside the working directory', async () => {

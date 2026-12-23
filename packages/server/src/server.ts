@@ -980,9 +980,11 @@ export class Server {
           const fileContent = await readFile(responseFilePath, {
             encoding: 'utf-8',
           });
-          // The scripts follow a leading <meta charset>.
-          const headStart = /<head(\s[^>]*)?>(\s*<meta\s+charset[^>]*>)?/;
-          const hasHead = headStart.test(fileContent);
+          // Where the scripts go: past all that may precede the <head> tag, so a
+          // comment naming the tag is not taken for it, then past the tag and a
+          // leading <meta charset> when the page has them.
+          const pageStart = /^(?:\s|<!--[\s\S]*?-->|<!doctype[^>]*>|<html(?:\s[^>]*)?>)*(<head(?:\s[^>]*)?>(?:\s*<meta\s+charset[^>]*>)?)?/i;
+          const hasHead = Boolean(pageStart.exec(fileContent)?.[1]);
           const scripts: string[] = [];
           if (resolveModules) {
             const pageServedPath = `${servedRoot.slice(0, -1)}${filePath.slice(rootDirectory.length)}`;
@@ -1026,10 +1028,7 @@ export class Server {
 })();
 </script>`);
           }
-          // Without a <head> only the import map is inserted, ahead of the page.
-          const pageContent = hasHead
-            ? fileContent.replace(headStart, match => [match, ...scripts].join('\n'))
-            : [...scripts, fileContent].join('\n');
+          const pageContent = fileContent.replace(pageStart, match => [match, ...scripts].join('\n'));
           // The transformed page is small and cheap to assemble (the import map
           // is cached above), so it is hashed per request rather than memoized.
           sendCachedBody(stream, headers, responseHeaders, { body: pageContent, etag: contentEtag(pageContent) });
