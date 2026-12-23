@@ -31,10 +31,10 @@
     "@damienmortini/typescript-config": "workspace:^",
     "@damienmortini/worktree-setup": "workspace:*",
     "@typescript/native": "npm:typescript@7.0.2",
-    "eslint": "10.9.1",
+    "eslint": "10.17.0",
     "fast-glob": "^3.3.3",
     "jsdoc": "^4.0.5",
-    "lerna": "^10.0.1",
+    "lerna": "^10.1.3",
     "sort-package-json": "4.0.0",
     "syncpack": "15.3.3",
     "typescript": "npm:@typescript/typescript6@6.0.2"
