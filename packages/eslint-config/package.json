@@ -1,6 +1,6 @@
 {
   "name": "@damienmortini/eslint-config",
-  "version": "0.0.34",
+  "version": "0.0.35",
   "description": "ESLint config",
   "homepage": "https://github.com/damienmortini/lib/tree/main/packages/eslint-config",
   "bugs": "https://github.com/damienmortini/lib/issues",
@@ -20,11 +20,11 @@
   "dependencies": {
     "@eslint/js": "10.0.1",
     "@stylistic/eslint-plugin": "^5.10.0",
-    "eslint": "10.9.1",
+    "eslint": "10.17.0",
     "eslint-plugin-simple-import-sort": "14.0.0",
     "globals": "^17.11.0",
     "typescript": "npm:@typescript/typescript6@6.0.2",
-    "typescript-eslint": "^8.68.0"
+    "typescript-eslint": "^8.77.0"
   },
   "publishConfig": {
     "access": "public"
