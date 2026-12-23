@@ -238,6 +238,10 @@ describe('forwarded prefix', () => {
       join(fixturePath, 'charset.html'),
       '<html><head>\n  <meta charset="UTF-8">\n  <script type="module" src="/module.js"></script>\n</head><body>Café — 東京</body></html>',
     );
+    await writeFile(
+      join(fixturePath, 'policy.html'),
+      '<html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="script-src \'self\'"><script type="module" src="/module.js"></script></head></html>',
+    );
     server = new Server({ rootPath: fixturePath, watch: true, resolveModules: true, port: 0 });
     basedServer = new Server({ rootPath: fixturePath, watch: true, base: 'mounted', port: 0 });
     await Promise.all([server.ready, basedServer.ready]);
@@ -287,6 +291,15 @@ describe('forwarded prefix', () => {
     ok(importMapIndex !== -1, 'expected an injected import map');
     const charsetIndex = response.body.indexOf('<meta charset="UTF-8">');
     ok(charsetIndex !== -1 && charsetIndex < importMapIndex, 'expected the charset declaration before the import map');
+  });
+
+  it('inserts its scripts ahead of a Content-Security-Policy the page declares, which would refuse them', async () => {
+    const body = await fetchBody(boundPort(server), '/policy.html');
+    const importMapIndex = body.indexOf('<script type="importmap">');
+    const liveReloadIndex = body.indexOf('new EventSource(');
+    const policyIndex = body.indexOf('<meta http-equiv="Content-Security-Policy"');
+    ok(importMapIndex !== -1 && importMapIndex < liveReloadIndex, 'expected the live-reload client after the import map');
+    ok(liveReloadIndex < policyIndex, 'expected the live-reload client before the policy');
   });
 
   it('synthesizes a package.json for a subpath export under a root outside the working directory', async () => {
