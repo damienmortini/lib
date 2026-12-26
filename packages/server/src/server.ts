@@ -534,7 +534,8 @@ export class Server {
       cert,
       key,
       allowHTTP1: true,
-      // Allow both HTTP/2 and HTTP/1.1
+      // HTTP/1.1 too: Chrome opens a WebSocket over it whenever it holds no HTTP/2 connection
+      // to the server, as when a page reconnects after a restart.
       ALPNProtocols: ['h2', 'http/1.1'],
       settings: {
         enableConnectProtocol: true,
