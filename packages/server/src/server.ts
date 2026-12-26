@@ -6,8 +6,8 @@ import { once } from 'events';
 import { createReadStream } from 'fs';
 import { mkdir, readdir, readFile, rename, stat, writeFile } from 'fs/promises';
 import getPort, { portNumbers } from 'get-port';
-import { type OutgoingHttpHeaders, request as httpRequest } from 'http';
-import { constants, createSecureServer, type Http2SecureServer, type IncomingHttpHeaders, type ServerHttp2Stream } from 'http2';
+import { type IncomingMessage, type OutgoingHttpHeaders, request as httpRequest, type ServerResponse } from 'http';
+import { constants, createSecureServer, type Http2SecureServer, type Http2ServerRequest, type Http2ServerResponse, type IncomingHttpHeaders } from 'http2';
 import { request as httpsRequest } from 'https';
 import mimeTypes from 'mime-types';
 import { type AddressInfo, connect as netConnect, isIP } from 'net';
@@ -119,6 +119,12 @@ const COMPRESSIBLE_EXTENSIONS = new Set([
 // tree can't grow the cache without limit (insertion order doubles as LRU).
 const CACHE_MAX_ENTRIES = 500;
 
+// One handler answers both protocols. `writeHead` is declared again because TypeScript cannot
+// call it on the union, whose two members overload it differently.
+type Response = (ServerResponse | Http2ServerResponse) & {
+  writeHead(status: number, headers?: OutgoingHttpHeaders): unknown;
+};
+
 type ResponseEntity = {
   body: string | Buffer;
   etag: string;
@@ -138,33 +144,33 @@ function acceptsGzip(requestHeaders: IncomingHttpHeaders): boolean {
   return String(requestHeaders['accept-encoding'] ?? '').includes('gzip');
 }
 
-function respondNotModified(stream: ServerHttp2Stream, etag: string): void {
-  stream.respond({ ':status': constants.HTTP_STATUS_NOT_MODIFIED, 'etag': etag, 'cache-control': 'no-cache' });
-  stream.end();
+function respondNotModified(response: Response, etag: string): void {
+  response.writeHead(constants.HTTP_STATUS_NOT_MODIFIED, { 'etag': etag, 'cache-control': 'no-cache' });
+  response.end();
 }
 
 // Answer 304 when the client already holds this exact entity, otherwise send
 // the body — gzipped (compressed once, memoized on the entity) when accepted.
 function sendCachedBody(
-  stream: ServerHttp2Stream,
+  response: Response,
   requestHeaders: IncomingHttpHeaders,
   responseHeaders: OutgoingHttpHeaders,
   entity: ResponseEntity,
 ): void {
   if (requestHeaders['if-none-match'] === entity.etag) {
-    respondNotModified(stream, entity.etag);
+    respondNotModified(response, entity.etag);
     return;
   }
   const headersWithValidator: OutgoingHttpHeaders = { ...responseHeaders, etag: entity.etag, vary: 'accept-encoding' };
   const bodyLength = typeof entity.body === 'string' ? Buffer.byteLength(entity.body) : entity.body.length;
   if (bodyLength >= GZIP_MIN_BYTES && acceptsGzip(requestHeaders)) {
     entity.gzip ??= gzipSync(entity.body);
-    stream.respond({ ...headersWithValidator, 'content-encoding': 'gzip' });
-    stream.end(entity.gzip);
+    response.writeHead(constants.HTTP_STATUS_OK, { ...headersWithValidator, 'content-encoding': 'gzip' });
+    response.end(entity.gzip);
     return;
   }
-  stream.respond(headersWithValidator);
-  stream.end(entity.body);
+  response.writeHead(constants.HTTP_STATUS_OK, headersWithValidator);
+  response.end(entity.body);
 }
 
 type ProxyConfig = {
@@ -356,7 +362,7 @@ export class Server {
   // so in-process users (tests, tools) start the server silently.
   urls: string[] = [];
 
-  #liveReloadStreams = new Set<ServerHttp2Stream>();
+  #liveReloadResponses = new Set<Response>();
   // Identity of this server process plus how many refreshes it has broadcast:
   // together they form the state token announced to every live-reload client on
   // connect. A client that merely lost its connection (a suspended tab, a flaky
@@ -558,27 +564,34 @@ export class Server {
       }
     });
 
-    this.http2SecureServer.on('stream', async (stream: ServerHttp2Stream, headers) => {
-      const requestMethod = headers[constants.HTTP2_HEADER_METHOD] as string;
-      const requestPath = headers[constants.HTTP2_HEADER_PATH];
-      const requestRange = headers[constants.HTTP2_HEADER_RANGE];
-      const fetchDest = headers['sec-fetch-dest'];
-      const requestPathString = typeof requestPath === 'string' ? requestPath : requestPath?.[0];
-
+    // What every request goes through first, whichever event it arrives by.
+    function readRequest({ url, headers }: { url?: string; headers: IncomingHttpHeaders }): { basePrefix: string; servedPath: string; authorized: boolean } {
       // The effective mount prefix for THIS request: what the reverse proxy in
       // front announced, or the configured base. Everything the response embeds
       // (import map, live-reload path, rewritten specifiers) derives from it.
       const basePrefix = normalizeBasePrefix(headers['x-forwarded-prefix']) ?? configuredBasePrefix;
+      return {
+        basePrefix,
+        // Strip the mount prefix (e.g. `/app`) so file serving and proxy matching
+        // work off the origin root. `/app` and `/app/` both collapse to `/` → the
+        // directory index.
+        servedPath: stripBasePrefix(url ?? '/', basePrefix),
+        authorized: !expectedAuthHeader || checkBasicAuth(headers['authorization'], expectedAuthHeader),
+      };
+    }
+
+    // `request` rather than `stream`, which HTTP/1.1 never raises: a client speaking it
+    // would be accepted and then left without an answer.
+    this.http2SecureServer.on('request', async (request: IncomingMessage | Http2ServerRequest, response: Response) => {
+      const { headers, method: requestMethod } = request;
+      const requestRange = headers['range'];
+      const fetchDest = headers['sec-fetch-dest'];
+      const { basePrefix, servedPath, authorized } = readRequest(request);
       const servedRoot = basePrefix ? `${basePrefix}/` : '/';
 
-      // Strip the mount prefix (e.g. `/app`) so file serving and proxy matching
-      // work off the origin root. `/app` and `/app/` both collapse to `/` → the
-      // directory index.
-      const servedPath = stripBasePrefix(requestPathString ?? '/', basePrefix);
-
-      if (expectedAuthHeader && !checkBasicAuth(headers['authorization'], expectedAuthHeader)) {
-        stream.respond({ ':status': 401, 'www-authenticate': 'Basic realm="Dev Server"' });
-        stream.end();
+      if (!authorized) {
+        response.writeHead(401, { 'www-authenticate': 'Basic realm="Dev Server"' });
+        response.end();
         return;
       }
 
@@ -586,118 +599,19 @@ export class Server {
       // the page's own origin, so it rides the same connection with no WebSocket
       // machinery, and EventSource reconnects on its own after a server restart.
       if (watch && servedPath === LIVE_RELOAD_PATH) {
-        stream.respond({
-          ':status': constants.HTTP_STATUS_OK,
+        response.writeHead(constants.HTTP_STATUS_OK, {
           'content-type': 'text/event-stream',
           'cache-control': 'no-cache',
         });
         // EventSource waits a few seconds before reconnecting by default; match
         // the snappier 1s cadence the previous WebSocket client used.
-        stream.write('retry: 1000\n\n');
+        response.write('retry: 1000\n\n');
         // Named event, so the client's plain `message` handler (the refresh
         // broadcast) never sees it.
-        stream.write(`event: state\ndata: ${this.#liveReloadInstance}-${this.#refreshCount}\n\n`);
+        response.write(`event: state\ndata: ${this.#liveReloadInstance}-${this.#refreshCount}\n\n`);
         if (verbose) console.log('live-reload client connected');
-        this.#liveReloadStreams.add(stream);
-        const removeStream = (): void => {
-          this.#liveReloadStreams.delete(stream);
-        };
-        stream.on('close', removeStream);
-        stream.on('error', removeStream);
-        return;
-      }
-
-      /**
-       * Handle HTTP/2 WebSocket proxy upgrades (RFC 8441)
-       */
-      if (requestMethod === 'CONNECT' && headers[':protocol'] === 'websocket') {
-        for (const { path: proxyPath, url: targetUrl } of proxyEntries) {
-          if (!servedPath.startsWith(proxyPath)) continue;
-
-          const targetSocket = netConnect({
-            host: targetUrl.hostname,
-            port: Number(targetUrl.port) || 80,
-            noDelay: true,
-          });
-
-          let cleaned = false;
-          const cleanup = () => {
-            if (cleaned) return;
-            cleaned = true;
-            targetSocket.destroy();
-            stream.destroy();
-          };
-
-          targetSocket.on('connect', () => {
-            const secWebSocketKey = randomBytes(16).toString('base64');
-            let headerString = `GET ${servedPath} HTTP/1.1\r\n`
-              + `Host: ${targetUrl.host}\r\n`
-              + `Upgrade: websocket\r\n`
-              + `Connection: Upgrade\r\n`
-              + `Sec-WebSocket-Key: ${secWebSocketKey}\r\n`
-              + `Sec-WebSocket-Version: 13\r\n`;
-            for (const [key, value] of Object.entries(headers)) {
-              if (key[0] === ':' || WS_PROXY_SKIP_HEADERS.has(key)) continue;
-              headerString += `${key}: ${Array.isArray(value) ? value.join(', ') : value}\r\n`;
-            }
-            headerString += '\r\n';
-            targetSocket.write(headerString);
-          });
-
-          let buffer = Buffer.alloc(0);
-          const onTargetData = (chunk: Buffer) => {
-            buffer = Buffer.concat([buffer, chunk]);
-            const headerEnd = buffer.indexOf('\r\n\r\n');
-            if (headerEnd === -1) return;
-
-            const responseString = buffer.slice(0, headerEnd).toString();
-            const remainingData = buffer.slice(headerEnd + 4);
-            targetSocket.off('data', onTargetData);
-
-            if (!responseString.startsWith('HTTP/1.1 101')) {
-              console.error('WebSocket proxy HTTP/1.1 handshake failed:', responseString);
-              if (!stream.headersSent) {
-                stream.respond({ ':status': 502 });
-              }
-              stream.end();
-              cleanup();
-              return;
-            }
-
-            // Relay the negotiated extension and subprotocol back to the client.
-            // The client's offer (e.g. permessage-deflate) was forwarded to the
-            // target, so the target may send compressed frames (RSV1 set); a
-            // client that was never told the negotiation succeeded treats those
-            // frames as a protocol violation and drops the connection.
-            const responseHeaders: Record<string, string | number> = { ':status': 200 };
-            for (const line of responseString.split('\r\n').slice(1)) {
-              const separatorIndex = line.indexOf(':');
-              if (separatorIndex === -1) continue;
-              const name = line.slice(0, separatorIndex).trim().toLowerCase();
-              if (name !== 'sec-websocket-extensions' && name !== 'sec-websocket-protocol') continue;
-              responseHeaders[name] = line.slice(separatorIndex + 1).trim();
-            }
-            if (!stream.headersSent) {
-              stream.respond(responseHeaders);
-            }
-            if (remainingData.length > 0) stream.write(remainingData);
-            targetSocket.pipe(stream);
-            stream.pipe(targetSocket);
-          };
-
-          targetSocket.on('data', onTargetData);
-          targetSocket.on('error', (error) => {
-            console.error('WebSocket HTTP/2 proxy target error:', error.message);
-            cleanup();
-          });
-          targetSocket.on('close', cleanup);
-          stream.on('error', cleanup);
-          stream.on('close', cleanup);
-          return;
-        }
-
-        stream.respond({ ':status': 404 });
-        stream.end();
+        this.#liveReloadResponses.add(response);
+        response.on('close', () => this.#liveReloadResponses.delete(response));
         return;
       }
 
@@ -713,12 +627,11 @@ export class Server {
           },
         };
 
-        stream.respond({
-          ':status': constants.HTTP_STATUS_OK,
+        response.writeHead(constants.HTTP_STATUS_OK, {
           'content-type': 'application/json',
           'cache-control': 'no-cache',
         });
-        stream.end(JSON.stringify(workspaceConfig, null, 2));
+        response.end(JSON.stringify(workspaceConfig, null, 2));
         return;
       }
 
@@ -730,6 +643,10 @@ export class Server {
           const targetUrl = new URL(servedPath, url);
           const isHttps = targetUrl.protocol === 'https:';
           const requester = isHttps ? httpsRequest : httpRequest;
+          // Left to itself, Node sends the body of a DELETE or a GET bare when nothing gives its
+          // length, and the target reads it as the next request on the connection.
+          const hasBodyOfUnknownLength = !headers['content-length']
+            && ('stream' in request ? !request.stream.endAfterHeaders : 'transfer-encoding' in headers);
 
           const proxyRequest = requester({
             hostname: targetUrl.hostname,
@@ -741,55 +658,52 @@ export class Server {
                 Object.entries(headers).filter(([key]) => key[0] !== ':' && !HOP_BY_HOP_HEADERS.has(key)),
               ),
               'host': targetUrl.host,
+              ...(hasBodyOfUnknownLength ? { 'transfer-encoding': 'chunked' } : {}),
               'x-forwarded-proto': (headers[':scheme'] as string) || 'https',
-              'x-forwarded-host': (headers[':authority'] as string) || '',
+              'x-forwarded-host': (headers[':authority'] as string) || headers.host || '',
             },
           }, (proxyResponse) => {
-            const responseHeaders: OutgoingHttpHeaders = {
-              ':status': proxyResponse.statusCode || 502,
-            };
+            const responseHeaders: OutgoingHttpHeaders = {};
 
             for (const [key, value] of Object.entries(proxyResponse.headers)) {
               if (HOP_BY_HOP_HEADERS.has(key)) continue;
               if (value !== undefined) responseHeaders[key] = value;
             }
 
-            stream.respond(responseHeaders);
+            response.writeHead(proxyResponse.statusCode || 502, responseHeaders);
 
             proxyResponse.on('error', (error) => {
               console.error('Proxy response error:', error);
-              stream.destroy();
+              response.destroy();
             });
 
-            proxyResponse.pipe(stream);
+            proxyResponse.pipe(response);
           });
 
           proxyRequest.on('error', (error) => {
             console.error('Proxy request error:', error);
-            if (!stream.closed && !stream.headersSent) {
-              stream.respond({ ':status': constants.HTTP_STATUS_BAD_GATEWAY });
+            if (!response.headersSent) {
+              response.writeHead(constants.HTTP_STATUS_BAD_GATEWAY);
             }
-            stream.end();
+            response.end();
           });
 
-          stream.on('error', () => {
-            proxyRequest.destroy();
-          });
-
-          stream.on('close', () => {
+          // The response, not the request: over HTTP/1.1 a request closes once its body is read,
+          // before the answer to it.
+          response.on('close', () => {
             proxyRequest.destroy();
           });
 
           // Stream request body directly to target (no buffering)
-          stream.pipe(proxyRequest);
+          request.pipe(proxyRequest);
           return;
         }
       }
 
       // Only serve files for GET requests
       if (requestMethod !== 'GET') {
-        stream.respond({ ':status': constants.HTTP_STATUS_METHOD_NOT_ALLOWED });
-        stream.end();
+        response.writeHead(constants.HTTP_STATUS_METHOD_NOT_ALLOWED);
+        response.end();
         return;
       }
 
@@ -827,8 +741,8 @@ export class Server {
           const servedModulePath = await moduleResolver.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot);
           if (!servedModulePath || hasHiddenSegment(stripBasePrefix(servedModulePath, servedRoot.slice(0, -1)))) {
             moduleResolver.logUnresolvable(specifier, refererUrl?.pathname ?? servedRoot);
-            stream.respond({ ':status': constants.HTTP_STATUS_NOT_FOUND });
-            stream.end();
+            response.writeHead(constants.HTTP_STATUS_NOT_FOUND);
+            response.end();
             return;
           }
           // `export * from` does not forward a default export; add it only
@@ -839,12 +753,11 @@ export class Server {
           if (/\bexport\s+default\b|\bexport\s*\{[^}]*\bdefault\b/.test(targetSource)) {
             shim += `export { default } from ${shimTarget};\n`;
           }
-          stream.respond({
-            ':status': constants.HTTP_STATUS_OK,
+          response.writeHead(constants.HTTP_STATUS_OK, {
             'content-type': 'application/javascript',
             'cache-control': 'no-cache',
           });
-          stream.end(shim);
+          response.end(shim);
           return;
         }
 
@@ -857,16 +770,16 @@ export class Server {
         const rootPrefix = rootDirectory.endsWith('/') ? rootDirectory : `${rootDirectory}/`;
         let filePath = posixJoin(rootDirectory, requestFilePath);
         if (filePath !== rootDirectory && !filePath.startsWith(rootPrefix)) {
-          stream.respond({ ':status': constants.HTTP_STATUS_NOT_FOUND });
-          stream.end();
+          response.writeHead(constants.HTTP_STATUS_NOT_FOUND);
+          response.end();
           return;
         }
         if (requestFilePath.endsWith('/') && !filePath.endsWith('/')) filePath = `${filePath}/`;
 
         // Before anything reads the disk, so a hidden file answers exactly like a missing one.
         if (hasHiddenSegment(filePath.slice(rootDirectory.length))) {
-          stream.respond({ ':status': constants.HTTP_STATUS_NOT_FOUND });
-          stream.end();
+          response.writeHead(constants.HTTP_STATUS_NOT_FOUND);
+          response.end();
           return;
         }
 
@@ -903,11 +816,10 @@ export class Server {
                   ...(mainPackageJson.type ? { type: mainPackageJson.type } : {}),
                   ...(typesPath ? { types: resolvePackageJsonPath(typesPath) } : {}),
                 };
-                stream.respond({
-                  ':status': constants.HTTP_STATUS_OK,
+                response.writeHead(constants.HTTP_STATUS_OK, {
                   'content-type': 'application/json',
                 });
-                stream.end(JSON.stringify(packageJson, null, 2));
+                response.end(JSON.stringify(packageJson, null, 2));
                 return;
               }
             }
@@ -953,7 +865,7 @@ export class Server {
               directoryPath,
               `${servedRoot.slice(0, -1)}${directoryPath.slice(rootDirectory.length)}`,
             );
-            sendCachedBody(stream, headers, { ':status': constants.HTTP_STATUS_OK, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }, {
+            sendCachedBody(response, headers, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }, {
               body: listing,
               etag: contentEtag(listing),
             });
@@ -963,7 +875,6 @@ export class Server {
 
         const fileExtension = extname(filePath);
         const responseHeaders = {
-          ':status': constants.HTTP_STATUS_OK,
           // Text types carry `charset=utf-8`: the parser only looks for a page's own
           // <meta charset> in its first 1024 bytes, which an injected import map can push it past.
           'content-type': String(mimeTypes.contentType(fileExtension)),
@@ -1054,7 +965,7 @@ export class Server {
           const pageContent = [fileContent.slice(0, scriptsIndex), ...scripts].join('\n') + fileContent.slice(scriptsIndex);
           // The transformed page is small and cheap to assemble (the import map
           // is cached above), so it is hashed per request rather than memoized.
-          sendCachedBody(stream, headers, responseHeaders, { body: pageContent, etag: contentEtag(pageContent) });
+          sendCachedBody(response, headers, responseHeaders, { body: pageContent, etag: contentEtag(pageContent) });
         }
         else if (sourceFilePath?.endsWith('.ts')) {
           // Rewritten bodies embed servedRoot, so the cache key carries it too —
@@ -1069,7 +980,7 @@ export class Server {
             // receive the page's import map, can still resolve their dependencies.
             return resolveModules ? await rewriteModule(javaScript, sourceFilePath, servedRoot) : { body: javaScript, isCacheable: true };
           });
-          sendCachedBody(stream, headers, responseHeaders, entry);
+          sendCachedBody(response, headers, responseHeaders, entry);
         }
         // Plain JS modules (no TypeScript source) carry the same bare imports a
         // worker cannot resolve via the import map; rewrite them the same way.
@@ -1081,7 +992,7 @@ export class Server {
             const fileContent = await readFile(modulePath, { encoding: 'utf-8' });
             return rewriteModule(fileContent, modulePath, servedRoot);
           });
-          sendCachedBody(stream, headers, responseHeaders, entry);
+          sendCachedBody(response, headers, responseHeaders, entry);
         }
         else {
           const staticFilePath = responseFilePath;
@@ -1090,7 +1001,7 @@ export class Server {
           // validator — no need to hash the content.
           const etag = `"${fileStats.mtimeMs}-${fileStats.size}"`;
           if (headers['if-none-match'] === etag) {
-            respondNotModified(stream, etag);
+            respondNotModified(response, etag);
           }
           else if (
             !requestRange
@@ -1099,7 +1010,7 @@ export class Server {
             && acceptsGzip(headers)
           ) {
             const entry = await cachedResponse(staticFilePath, fileStats, async () => ({ body: await readFile(staticFilePath), isCacheable: true }), etag);
-            sendCachedBody(stream, headers, responseHeaders, entry);
+            sendCachedBody(response, headers, responseHeaders, entry);
           }
           else {
             // Not `respondWithFile`: that pipes the file natively, and Node brings the
@@ -1118,16 +1029,19 @@ export class Server {
             if (range && start > end) {
               // Accept-Ranges on a 416 too, so a client that asked for a bad range does not
               // conclude the server has no range support at all.
-              stream.respond({ ':status': constants.HTTP_STATUS_RANGE_NOT_SATISFIABLE, 'accept-ranges': 'bytes', 'content-range': `bytes */${size}` });
-              stream.end();
+              response.writeHead(constants.HTTP_STATUS_RANGE_NOT_SATISFIABLE, { 'accept-ranges': 'bytes', 'content-range': `bytes */${size}` });
+              response.end();
               return;
             }
-            stream.respond({
+            // A client gone while the file was looked up has already raised the `close` that
+            // stops the read below, so the file would stay open.
+            if (response.socket?.destroyed !== false) return;
+            response.writeHead(range ? constants.HTTP_STATUS_PARTIAL_CONTENT : constants.HTTP_STATUS_OK, {
               ...responseHeaders,
               etag,
               'accept-ranges': 'bytes',
               'content-length': end - start + 1,
-              ...(range ? { ':status': constants.HTTP_STATUS_PARTIAL_CONTENT, 'content-range': `bytes ${start}-${end}/${size}` } : {}),
+              ...(range ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
             });
             // `pipe` rather than `pipeline`: a client going away mid-file is routine, not an
             // error to raise on the stream and log. The read is stopped by hand instead.
@@ -1136,30 +1050,23 @@ export class Server {
             // us — logged like every other failure in this handler rather than swallowed.
             file.on('error', (readError) => {
               console.log(readError);
-              stream.destroy();
+              response.destroy();
             });
-            stream.on('close', () => file.destroy());
-            file.pipe(stream);
+            response.on('close', () => file.destroy());
+            file.pipe(response);
           }
         }
       }
       catch (error) {
         console.log(error);
 
-        if (stream.closed) return;
-
-        // Headers already sent: responding again throws synchronously and
-        // brings the whole server down, so terminate the stream instead.
-        if (stream.headersSent) {
-          stream.end();
+        // Headers already sent: responding again throws, and a clean end would pass a
+        // truncated body off as a whole one.
+        if (response.headersSent) {
+          response.destroy();
           return;
         }
 
-        // respondWithFile marks the response initiated before `headersSent`
-        // reports it, so the guard above can miss and this respond() throws.
-        // An escaping throw here reaches no caller — the stream handler is
-        // async — and takes the whole server down, so it ends the stream
-        // instead: one failed request must never be fatal.
         // With `errorDetails`, a 500 says why in its body: an empty one shows up in the
         // browser as a bare status, and the reason is then only in a log on another
         // machine. The served root is cut out of the message, best effort (posix paths):
@@ -1167,43 +1074,142 @@ export class Server {
         // through a symlink out of the root can still name where that file sits.
         const notFound = error?.code === 'ENOENT';
         const details = !notFound && errorDetails;
-        try {
-          stream.respond({
-            ':status': notFound ? constants.HTTP_STATUS_NOT_FOUND : constants.HTTP_STATUS_INTERNAL_SERVER_ERROR,
-            ...(details ? { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } : {}),
-          });
-        }
-        catch (respondError) {
-          console.log(respondError);
-          stream.end();
-          return;
-        }
-        stream.end(details ? `${servedPath.split('?')[0]}: ${(error instanceof Error ? error.message : String(error)).replaceAll(`${rootDirectory}/`, '/')}\n` : undefined);
+        response.writeHead(
+          notFound ? constants.HTTP_STATUS_NOT_FOUND : constants.HTTP_STATUS_INTERNAL_SERVER_ERROR,
+          details ? { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } : {},
+        );
+        response.end(details ? `${servedPath.split('?')[0]}: ${(error instanceof Error ? error.message : String(error)).replaceAll(`${rootDirectory}/`, '/')}\n` : undefined);
       }
-
-      stream.on('error', (error) => {
-        console.log(error);
-      });
     });
 
     /**
-     * Handle WebSocket proxy upgrades
+     * Handle HTTP/2 WebSocket proxy upgrades (RFC 8441)
+     */
+    this.http2SecureServer.on('connect', (request: Http2ServerRequest, response: Http2ServerResponse) => {
+      // An HTTP/1.1 CONNECT, which asks for a tunnel to another host, raises this event too,
+      // with its socket in place of the response.
+      if (request.httpVersionMajor < 2) {
+        response.destroy();
+        return;
+      }
+
+      const { headers, stream } = request;
+      const { servedPath, authorized } = readRequest(request);
+
+      if (!authorized) {
+        response.writeHead(401, { 'www-authenticate': 'Basic realm="Dev Server"' });
+        response.end();
+        return;
+      }
+
+      if (headers[':protocol'] !== 'websocket') {
+        response.writeHead(constants.HTTP_STATUS_METHOD_NOT_ALLOWED);
+        response.end();
+        return;
+      }
+
+      for (const { path: proxyPath, url: targetUrl } of proxyEntries) {
+        if (!servedPath.startsWith(proxyPath)) continue;
+
+        const targetSocket = netConnect({
+          host: targetUrl.hostname,
+          port: Number(targetUrl.port) || 80,
+          noDelay: true,
+        });
+
+        let cleaned = false;
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          targetSocket.destroy();
+          stream.destroy();
+        };
+
+        targetSocket.on('connect', () => {
+          const secWebSocketKey = randomBytes(16).toString('base64');
+          let headerString = `GET ${servedPath} HTTP/1.1\r\n`
+            + `Host: ${targetUrl.host}\r\n`
+            + `Upgrade: websocket\r\n`
+            + `Connection: Upgrade\r\n`
+            + `Sec-WebSocket-Key: ${secWebSocketKey}\r\n`
+            + `Sec-WebSocket-Version: 13\r\n`;
+          for (const [key, value] of Object.entries(headers)) {
+            if (key[0] === ':' || WS_PROXY_SKIP_HEADERS.has(key)) continue;
+            headerString += `${key}: ${Array.isArray(value) ? value.join(', ') : value}\r\n`;
+          }
+          headerString += '\r\n';
+          targetSocket.write(headerString);
+        });
+
+        let buffer = Buffer.alloc(0);
+        const onTargetData = (chunk: Buffer) => {
+          buffer = Buffer.concat([buffer, chunk]);
+          const headerEnd = buffer.indexOf('\r\n\r\n');
+          if (headerEnd === -1) return;
+
+          const responseString = buffer.slice(0, headerEnd).toString();
+          const remainingData = buffer.slice(headerEnd + 4);
+          targetSocket.off('data', onTargetData);
+
+          if (!responseString.startsWith('HTTP/1.1 101')) {
+            console.error('WebSocket proxy HTTP/1.1 handshake failed:', responseString);
+            if (!stream.headersSent) {
+              stream.respond({ ':status': 502 });
+            }
+            stream.end();
+            cleanup();
+            return;
+          }
+
+          // Relay the negotiated extension and subprotocol back to the client.
+          // The client's offer (e.g. permessage-deflate) was forwarded to the
+          // target, so the target may send compressed frames (RSV1 set); a
+          // client that was never told the negotiation succeeded treats those
+          // frames as a protocol violation and drops the connection.
+          const responseHeaders: Record<string, string | number> = { ':status': 200 };
+          for (const line of responseString.split('\r\n').slice(1)) {
+            const separatorIndex = line.indexOf(':');
+            if (separatorIndex === -1) continue;
+            const name = line.slice(0, separatorIndex).trim().toLowerCase();
+            if (name !== 'sec-websocket-extensions' && name !== 'sec-websocket-protocol') continue;
+            responseHeaders[name] = line.slice(separatorIndex + 1).trim();
+          }
+          if (!stream.headersSent) {
+            stream.respond(responseHeaders);
+          }
+          if (remainingData.length > 0) stream.write(remainingData);
+          targetSocket.pipe(stream);
+          stream.pipe(targetSocket);
+        };
+
+        targetSocket.on('data', onTargetData);
+        targetSocket.on('error', (error) => {
+          console.error('WebSocket HTTP/2 proxy target error:', error.message);
+          cleanup();
+        });
+        targetSocket.on('close', cleanup);
+        stream.on('error', cleanup);
+        stream.on('close', cleanup);
+        return;
+      }
+
+      stream.respond({ ':status': 404 });
+      stream.end();
+    });
+
+    /**
+     * Handle HTTP/1.1 WebSocket proxy upgrades
      */
     this.http2SecureServer.on('upgrade', (request, socket, head) => {
-      const requestPath = request.url || '';
-      // Strip the mount prefix (mirrors the stream handler, forwarded prefix
-      // included) so proxy rules match and the upstream target receives the
-      // un-prefixed path under a base.
-      const basePrefix = normalizeBasePrefix(request.headers['x-forwarded-prefix']) ?? configuredBasePrefix;
-      const strippedPath = stripBasePrefix(requestPath, basePrefix);
+      const { servedPath, authorized } = readRequest(request);
 
-      if (expectedAuthHeader && !checkBasicAuth(request.headers['authorization'], expectedAuthHeader)) {
+      if (!authorized) {
         socket.end('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm="Dev Server"\r\n\r\n');
         return;
       }
 
       for (const { path: proxyPath, url: targetUrl } of proxyEntries) {
-        if (strippedPath.startsWith(proxyPath)) {
+        if (servedPath.startsWith(proxyPath)) {
           // Disable Nagle's algorithm on client socket for lower latency
           socket.setNoDelay(true);
 
@@ -1223,7 +1229,7 @@ export class Server {
 
           targetSocket.on('connect', () => {
             // Forward the original upgrade request with all headers to target
-            let headerString = `GET ${strippedPath} HTTP/1.1\r\n`;
+            let headerString = `GET ${servedPath} HTTP/1.1\r\n`;
             for (const [key, value] of Object.entries(request.headers)) {
               if (key === 'host') {
                 headerString += `Host: ${targetUrl.host}\r\n`;
@@ -1272,10 +1278,8 @@ export class Server {
 
   refresh(): void {
     this.#refreshCount++;
-    for (const stream of this.#liveReloadStreams) {
-      if (!stream.destroyed) {
-        stream.write('data: refresh\n\n');
-      }
+    for (const response of this.#liveReloadResponses) {
+      response.write('data: refresh\n\n');
     }
   }
 
@@ -1288,8 +1292,8 @@ export class Server {
   async close(): Promise<void> {
     await this.ready.catch(() => {});
     await this.#watcher?.close();
-    for (const stream of this.#liveReloadStreams) {
-      stream.destroy();
+    for (const response of this.#liveReloadResponses) {
+      response.destroy();
     }
     if (!this.http2SecureServer?.listening) return;
     await new Promise<void>((resolvePromise, rejectPromise) => {
