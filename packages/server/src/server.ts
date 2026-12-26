@@ -820,10 +820,11 @@ export class Server {
           }
           // `export * from` does not forward a default export; add it only
           // when the target module declares one.
-          let shim = `export * from '${servedModulePath}';\n`;
+          const shimTarget = JSON.stringify(servedModulePath);
+          let shim = `export * from ${shimTarget};\n`;
           const targetSource = await readFile(await moduleResolver.servedPathToSourcePath(servedModulePath, servedRoot), { encoding: 'utf-8' }).catch(() => '');
           if (/\bexport\s+default\b|\bexport\s*\{[^}]*\bdefault\b/.test(targetSource)) {
-            shim += `export { default } from '${servedModulePath}';\n`;
+            shim += `export { default } from ${shimTarget};\n`;
           }
           stream.respond({
             ':status': constants.HTTP_STATUS_OK,

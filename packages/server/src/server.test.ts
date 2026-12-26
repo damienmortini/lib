@@ -233,13 +233,13 @@ describe('forwarded prefix', () => {
       '{"name":"subpath-package","type":"module","exports":{"./sub":"./dist/sub.js"}}',
     );
     await writeFile(join(fixturePath, 'module.js'), 'import { demo } from \'demo-package\';\nconsole.log(demo);');
-    await writeFile(join(fixturePath, 'unresolved.js'), 'import \'missing-from-module\';');
+    await writeFile(join(fixturePath, 'unresolved.js'), 'import \'missing-from-module\'; import \'demo-package/missing-subpath\';');
     await mkdir(join(fixturePath, 'node_modules', 'broken-package'), { recursive: true });
     await writeFile(join(fixturePath, 'node_modules', 'broken-package', 'package.json'), '{"name":');
     await writeFile(join(fixturePath, 'broken-1.js'), 'import \'broken-package\'; import(\'//\' + location.host + \'/x.js\');');
-    await writeFile(join(fixturePath, 'broken-2.js'), 'import \'broken-package\';');
+    await writeFile(join(fixturePath, 'broken-2.js'), 'import \'broken-package\'; import \'demo-package/a%2Fb.js\';');
     await writeFile(join(fixturePath, 'broken.html'), '<head></head><script type="module" src="/broken-1.js"></script><script type="module" src="/broken-2.js"></script>');
-    await writeFile(join(fixturePath, 'computed.js'), 'import(\'demo-package/\' + name + \'.js\');');
+    await writeFile(join(fixturePath, 'computed.js'), 'import(\'demo-package/\' + name + \'.js\'); import(\'demo-package/\'.concat(name));');
     // Attributes without quotes, which HTML allows.
     await writeFile(join(fixturePath, 'unresolved.html'), '<head></head><script type=module src=/unresolved.js></script><script type=module>import \'missing-inline\';</script>');
     await writeFile(join(fixturePath, 'index.html'), '<html><head><title>test</title></head><body></body></html>');
@@ -299,7 +299,7 @@ describe('forwarded prefix', () => {
       await fetchBody(boundPort(server), '/unresolved.html');
       await fetchResponse(boundPort(server), '/@resolve/missing-computed');
       const lines = log.mock.calls.map(call => String(call.arguments[0]));
-      for (const specifier of ['missing-from-module', 'missing-inline', 'missing-computed']) {
+      for (const specifier of ['missing-from-module', 'demo-package/missing-subpath', 'missing-inline', 'missing-computed']) {
         strictEqual(lines.filter(line => line.includes(`"${specifier}"`)).length, 1, `expected one line for ${specifier}, got: ${lines.join('\n')}`);
       }
     }

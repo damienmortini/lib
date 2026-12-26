@@ -97,7 +97,8 @@ function servedPathWithinAdoptedMount(adoptedMounts: Array<{ targetPath: string;
  * Node resolution (and therefore moduleResolve) throws ERR_MODULE_NOT_FOUND when a package's
  * `main`/`exports` target has not been built yet. The server transpiles `dist/*` from `src/*`
  * on the fly, so the path is valid even though the file is absent. Locate the package through
- * its always-present `package.json` and rebuild the module URL without an existence check.
+ * its always-present `package.json` and rebuild the module URL, undefined when neither the file
+ * nor the source it would be served from exists.
  * The `package.json` lookup walks the `node_modules` chain directly (like Node's package
  * lookup) because resolving `<package>/package.json` through moduleResolve throws
  * ERR_PACKAGE_PATH_NOT_EXPORTED for packages whose `exports` map does not expose it.
@@ -127,7 +128,10 @@ async function resolveUnbuiltSpecifier(specifier: string, parentUrl: URL): Promi
     ? resolvePackageExportPath(packageJson.exports?.[`./${subPath}`]) ?? subPath
     : resolvePackageExportPath(rootExport) ?? packageJson.main ?? 'index.js';
 
-  return new URL(relativePath, packageJsonUrl);
+  const moduleUrl = new URL(relativePath, packageJsonUrl);
+  const modulePath = fileURLToPath(moduleUrl);
+  const isServed = (await stat(modulePath).catch(() => null))?.isFile() || await getSourceFilePath(toPosixPath(modulePath));
+  return isServed ? moduleUrl : undefined;
 }
 
 export type ImportMap = {
@@ -155,9 +159,9 @@ export type ImportMapBuildResult = {
 // written; one a minifier set right against its keyword holds nothing a statement would
 // (no space, `;`, `,`, parenthesis or brace), and the keyword is no string's:
 // `"import";import"x"` names `x` once, never `;import`. A string something is added to
-// (`import('package/' + name)`) is the start of a specifier, not one.
+// (`import('package/' + name)`, or `.concat(name)`) is the start of a specifier, not one.
 const IMPORT_KEYWORD = String.raw`(?<!['"\`\w$.])(?:\bimport\b|\bexport\b)(?:[{\s\w,*$}]*?from)?`;
-const IMPORT_STATEMENT_REGEX = new RegExp(String.raw`(?:\bimport\.meta\.resolve\s*\(\s*|${IMPORT_KEYWORD}[\s(]+)(['"])((?:(?!\1).)*)\1(?!\s*\+)|${IMPORT_KEYWORD}(['"])([^'"\s;,(){}]*)\3`, 'dg');
+const IMPORT_STATEMENT_REGEX = new RegExp(String.raw`(?:\bimport\.meta\.resolve\s*\(\s*|${IMPORT_KEYWORD}[\s(]+)(['"])((?:(?!\1).)*?)\1(?!\s*[+.])|${IMPORT_KEYWORD}(['"])([^'"\s;,(){}]*)\3`, 'dg');
 // Which of the regex's two forms named the specifier: its capture group.
 function specifierGroup(match: RegExpMatchArray): number {
   return match[2] === undefined ? 4 : 2;
@@ -310,7 +314,8 @@ export class ModuleResolver {
       moduleUrl = moduleResolve(specifier, importerUrl, MODULE_RESOLVE_CONDITIONS, true);
     }
     catch {
-      // A package.json that cannot be read, half-written by an install, resolves nothing.
+      // Nothing resolves through a package.json that cannot be read, half-written by an
+      // install, or to a path no file can have (an encoded slash).
       moduleUrl = await resolveUnbuiltSpecifier(specifier, importerUrl).catch(() => undefined);
     }
     // A module outside the root (a dependency hoisted above it) has no served
@@ -367,7 +372,8 @@ export class ModuleResolver {
         }
         // Splice only the specifier span, leaving the surrounding syntax intact.
         const [start, end] = match.indices![group]!;
-        return { start, end, text: servedModulePath };
+        // A URL leaves an apostrophe as it is, and it would end the string.
+        return { start, end, text: servedModulePath.replaceAll('\'', '\\\'') };
       }),
     );
     // matchAll yields matches in source order, so the splices are already sorted.

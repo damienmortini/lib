@@ -126,8 +126,8 @@ stay stable while the code behind them is always
 [the live source](#typescript-served-from-source-no-build-step). A package whose
 `dist/` has never been built still gets a map entry: when Node resolution fails
 because the target file is absent, the specifier is resolved through the
-package's `package.json` without an existence check, and the request is then
-answered from `src/`.
+package's `package.json` as long as its `src/` counterpart exists, and the
+request is then answered from there.
 
 ### Limits
 
@@ -144,6 +144,8 @@ answered from `src/`.
   workspace's `node_modules` above a package the server was started from — has
   no served URL, so it counts as unresolvable; the log names the served root. Serve
   from the directory that holds the `node_modules` instead.
+- Imports are found by pattern, in every `.js` and `.mjs` file: one quoted in a
+  string or a comment is rewritten, or logged, like a real one.
 - The generated map is injected first, and a document's import maps merge in
   order with the earlier map winning on a conflicting key, so a page's own
   hand-authored `<script type="importmap">` cannot override a generated entry.
