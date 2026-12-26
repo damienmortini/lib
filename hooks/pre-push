@@ -21,21 +21,19 @@ repository=$(git rev-parse --show-toplevel)
 status=0
 zero=0000000000000000000000000000000000000000
 
-while read -r _local_ref local_sha _remote_ref remote_sha; do
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
   # Deleting a remote branch publishes no prose.
   [ "$local_sha" = "$zero" ] && continue
 
-  if [ "$remote_sha" = "$zero" ]; then
-    # A new branch has no remote counterpart, so hold it to what the remote already has
-    # rather than to the whole history.
-    range=$(git rev-list "$local_sha" --not --remotes | tail -1)
-    [ -n "$range" ] || continue
-    range="$range~..$local_sha"
-  else
-    range="$remote_sha..$local_sha"
-  fi
+  # Hold it to the commits this remote lacks, rather than to everything since the branch was
+  # last pushed: rebased onto main, it also carries main's commits, already public and past
+  # amending. In topological order the last one has only public parents, whatever the dates
+  # say, so the range from there leaves none of them out.
+  first=$(git rev-list --topo-order "$local_sha" --not --remotes="$1") || exit 1
+  first=$(printf '%s' "$first" | tail -n 1)
+  [ -n "$first" ] || continue
 
-  "$check" "$repository" --commits "$range" || status=1
+  "$check" "$repository" --commits "$first~..$local_sha" || status=1
 done
 
 exit "$status"
