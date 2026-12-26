@@ -59,6 +59,35 @@ linked into another repository loads `src/` instead, so its last build going sta
 Node refuses to strip types under `node_modules`, so an installed copy throws under that flag, and
 the `server` command always runs `dist/`.
 
+## Certificates
+
+The server signs its HTTPS certificate with a certificate authority it creates on first start,
+one per user, both kept in `.local/share/damienmortini-server/.certificates` under your home
+directory. Trust `certificate-authority.crt` from there on a device to browse without
+certificate warnings. Deleting that directory makes the next start create a new authority, to
+trust again. The home directory must be writable: where it is not, as in some containers, set
+`HOME` to one that is.
+
+### Removing an authority trusted earlier
+
+Earlier versions kept their certificates in a `certificates` folder inside the package. Those
+are no longer used: delete the folder where it is still there (pnpm can keep the one of an
+earlier version under `node_modules/.pnpm/`), and remove its authority from every device that
+trusted it. It is listed as `Development CA (<computer name>)`, perhaps with a word
+before it. Each install had its own, so there may be several: remove them all. The current one
+is `Dev server CA (<computer name>)`.
+
+- **macOS**: Keychain Access, search for `Development CA`, delete it.
+- **Windows**: `certmgr.msc` (`certlm.msc` when trusted for the whole computer), Trusted Root
+  Certification Authorities, Certificates, delete it.
+- **Linux**: delete the copy you added, in `/usr/local/share/ca-certificates/` on Debian and
+  Ubuntu, then run `sudo update-ca-certificates --fresh`. In Chrome's own store,
+  `$HOME/.pki/nssdb` or else `$HOME/.local/share/pki/nssdb`, `certutil -d sql:<store> -L` lists
+  it and `certutil -d sql:<store> -D -n '<name>'` deletes it.
+- **Android**: Settings, search for "Trusted credentials", User tab, open it, remove it.
+- **iOS**: Settings, General, VPN & Device Management, remove its profile.
+- **Firefox**, which keeps its own list: Settings, Certificates, View Certificates, Authorities.
+
 ## Bare specifiers in the browser
 
 Every served HTML page gets a generated

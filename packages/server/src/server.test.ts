@@ -2,7 +2,7 @@ import { ok, rejects, strictEqual } from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
 import { createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { connect } from 'node:http2';
 import type { AddressInfo } from 'node:net';
@@ -15,6 +15,13 @@ import { after, before, describe, it, mock } from 'node:test';
 import { Server } from './server.ts';
 
 const commandLinePath = join(import.meta.dirname, 'bin/index.ts');
+
+// The servers started here, and the command lines they spawn, keep their certificates under a
+// home of their own: the user's certificate authority may be trusted on this machine.
+const homePath = await mkdtemp(join(tmpdir(), 'server-home-'));
+process.env.HOME = homePath;
+process.env.USERPROFILE = homePath;
+after(() => rm(homePath, { recursive: true, force: true }));
 
 // Read the state token the live-reload stream sends on connect, then hang up —
 // the stream itself stays open forever, so it can never be read to its end.
@@ -661,10 +668,24 @@ describe('startup', () => {
 });
 
 describe('certificate cache', () => {
-  const certificatesPath = join(import.meta.dirname, '../certificates');
+  const certificatesPath = join(homePath, '.local/share/damienmortini-server/.certificates');
+
+  it('keeps its certificates in a per-user data directory', async () => {
+    const server = new Server({ rootPath: join(homePath, '.local/share'), watch: false, port: 0 });
+    try {
+      await server.ready;
+      for (const name of ['certificate-authority.key', 'localhost.key']) {
+        strictEqual((await stat(join(certificatesPath, name))).mode & 0o777, 0o600);
+        strictEqual(await fetchStatus(boundPort(server), `/damienmortini-server/.certificates/${name}`), 404);
+      }
+    }
+    finally {
+      await server.close();
+    }
+  });
 
   // Servers starting at once on an empty cache can leave one's certificate beside another's
-  // key. Rewrite only the leaf key: the certificate authority may be trusted on this machine.
+  // key.
   it('replaces a cached certificate whose key is not its own, instead of failing to start', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'server-certificate-'));
     const warmup = new Server({ rootPath, watch: false, port: 0 });
