@@ -193,29 +193,29 @@ describe('a resolver anchored somewhere other than the process working directory
     const pageContent = '<html><head><script type="module" src="/resolving.js"></script></head></html>';
     const { importMap } = await resolver.buildImportMap(pageContent, '/index.html', '/');
     strictEqual(importMap.imports['demo-package'], '/node_modules/demo-package/index.js');
-    const rewritten = await resolver.rewriteModuleSpecifiers('export const url = import.meta.resolve(\'demo-package\');\n', join(temporaryRoot, 'resolving.js'), '/');
+    const { code: rewritten } = await resolver.rewriteModuleSpecifiers('export const url = import.meta.resolve(\'demo-package\');\n', join(temporaryRoot, 'resolving.js'), '/');
     strictEqual(rewritten, 'export const url = import.meta.resolve(\'/node_modules/demo-package/index.js\');\n');
   });
 
   // A minified bundle drops the space before a specifier's quote.
   it('rewrites minified imports, with no space before the specifier', async () => {
-    const rewritten = await resolver.rewriteModuleSpecifiers('import{a as b}from"demo-package";import"demo-package";export*from"demo-package";\n', join(temporaryRoot, 'minified.js'), '/');
+    const { code: rewritten } = await resolver.rewriteModuleSpecifiers('import{a as b}from"demo-package";import"demo-package";export*from"demo-package";\n', join(temporaryRoot, 'minified.js'), '/');
     strictEqual(rewritten, 'import{a as b}from"/node_modules/demo-package/index.js";import"/node_modules/demo-package/index.js";export*from"/node_modules/demo-package/index.js";\n');
   });
 
   it('takes no string naming a keyword for an import beside it', async () => {
-    const rewritten = await resolver.rewriteModuleSpecifiers('const conditions=["import","require"];if(t==="export")import("demo-package");s="dynamic import";import{a}from"demo-package";\n', join(temporaryRoot, 'conditions.js'), '/');
+    const { code: rewritten } = await resolver.rewriteModuleSpecifiers('const conditions=["import","require"];if(t==="export")import("demo-package");s="dynamic import";import{a}from"demo-package";\n', join(temporaryRoot, 'conditions.js'), '/');
     strictEqual(rewritten, 'const conditions=["import","require"];if(t==="export")import("/node_modules/demo-package/index.js");s="dynamic import";import{a}from"/node_modules/demo-package/index.js";\n');
   });
 
   it('reads a spaced specifier whole, brackets, parentheses and spaces included', async () => {
     const source = 'import "./(group)/[id] (1).js";import"demo-package";\n';
-    strictEqual(await resolver.rewriteModuleSpecifiers(source, join(temporaryRoot, 'spaced.js'), '/'), 'import "./(group)/[id] (1).js";import"/node_modules/demo-package/index.js";\n');
+    strictEqual((await resolver.rewriteModuleSpecifiers(source, join(temporaryRoot, 'spaced.js'), '/')).code, 'import "./(group)/[id] (1).js";import"/node_modules/demo-package/index.js";\n');
   });
 
   it('reads an import.meta.resolve argument whole, spaced or not', async () => {
     const source = 'a=import.meta.resolve("demo-package/[id] (1).js");b=import.meta.resolve( "demo-package" );\n';
-    strictEqual(await resolver.rewriteModuleSpecifiers(source, join(temporaryRoot, 'resolving.js'), '/'), 'a=import.meta.resolve("/node_modules/demo-package/%5Bid%5D%20(1).js");b=import.meta.resolve( "/node_modules/demo-package/index.js" );\n');
+    strictEqual((await resolver.rewriteModuleSpecifiers(source, join(temporaryRoot, 'resolving.js'), '/')).code, 'a=import.meta.resolve("/node_modules/demo-package/%5Bid%5D%20(1).js");b=import.meta.resolve( "/node_modules/demo-package/index.js" );\n');
   });
 });
 
@@ -243,7 +243,7 @@ describe('a dependency hoisted above the served root', () => {
     const resolver = new ModuleResolver(servedRootPath);
     const importerPath = join(servedRootPath, 'module.js');
     strictEqual(await resolver.resolveSpecifierToServedPath('hoisted-package', pathToFileURL(importerPath), '/'), undefined);
-    const rewritten = await resolver.rewriteModuleSpecifiers('import { hoisted } from \'hoisted-package\';\n', importerPath, '/');
+    const { code: rewritten } = await resolver.rewriteModuleSpecifiers('import { hoisted } from \'hoisted-package\';\n', importerPath, '/');
     strictEqual(rewritten, 'import { hoisted } from \'hoisted-package\';\n');
     const { importMap } = await resolver.buildImportMap('<script type="module" src="/module.js"></script>', '/index.html', '/');
     strictEqual(importMap.imports['hoisted-package'], undefined);

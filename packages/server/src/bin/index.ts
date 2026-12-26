@@ -8,7 +8,7 @@ import { Server } from '../server.ts';
 
 const usage = `Usage: server [--path <path>] [--root <path>] [--base <base>] [--port <port>] [--host <address>]
               [--watch <path>] [--watch-ignore <a,b>] [--proxy <path> <target>]
-              [--auth <user:pass>] [--external-certificate] [--resolve-modules]
+              [--auth <user:pass>] [--external-certificate] [--no-resolve-modules]
               [--directory-listing] [--no-live-reload] [--error-details] [--verbose] [--help]`;
 
 function parseCommandLine(): ConstructorParameters<typeof Server>[0] {
@@ -28,7 +28,9 @@ function parseCommandLine(): ConstructorParameters<typeof Server>[0] {
       'proxy': { type: 'string', multiple: true },
       'auth': { type: 'string' },
       'external-certificate': { type: 'boolean' },
+      // The default now, still accepted from the scripts that pass it.
       'resolve-modules': { type: 'boolean' },
+      'no-resolve-modules': { type: 'boolean' },
       'directory-listing': { type: 'boolean' },
       'no-live-reload': { type: 'boolean' },
       'error-details': { type: 'boolean' },
@@ -70,7 +72,7 @@ function parseCommandLine(): ConstructorParameters<typeof Server>[0] {
     watchIgnore: values['watch-ignore']?.split(','),
     watchPaths: values.watch?.filter(Boolean),
     verbose: values.verbose,
-    resolveModules: values['resolve-modules'],
+    resolveModules: !values['no-resolve-modules'],
     port: values.port === undefined ? undefined : Number(values.port),
     // An empty host would make `listen` bind every interface.
     host: values.host || undefined,

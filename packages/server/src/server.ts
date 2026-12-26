@@ -172,6 +172,10 @@ type ServerOptions = {
   path?: string;
   watch?: boolean;
   rootPath?: string;
+  /**
+   * Resolve bare specifiers for the browser: an import map in each page, and rewritten
+   * imports in each module. On by default; `false` leaves their specifiers as written.
+   */
   resolveModules?: boolean;
   watchIgnore?: Array<string | RegExp>;
   watchPaths?: Array<string>;
@@ -366,7 +370,7 @@ export class Server {
     path = '',
     watch = false,
     rootPath = '.',
-    resolveModules = false,
+    resolveModules = true,
     watchIgnore,
     watchPaths = [],
     verbose = false,
@@ -416,13 +420,14 @@ export class Server {
     async function cachedResponse(
       cacheKey: string,
       fileStats: { mtimeMs: number; size: number },
-      produceBody: () => Promise<string | Buffer>,
+      produceBody: () => Promise<{ body: string | Buffer; isCacheable: boolean }>,
       etag?: string,
     ): Promise<CachedResponse> {
       let entry = responseCache.get(cacheKey);
       if (!entry || entry.mtimeMs !== fileStats.mtimeMs || entry.size !== fileStats.size) {
-        const body = await produceBody();
+        const { body, isCacheable } = await produceBody();
         entry = { mtimeMs: fileStats.mtimeMs, size: fileStats.size, body, etag: etag ?? contentEtag(body) };
+        if (!isCacheable) return entry;
       }
       responseCache.delete(cacheKey);
       responseCache.set(cacheKey, entry);
@@ -430,6 +435,13 @@ export class Server {
         responseCache.delete(responseCache.keys().next().value!);
       }
       return entry;
+    }
+
+    // A module with an unresolved import is not cached: the package it lacks can be
+    // installed or built without the module itself changing.
+    async function rewriteModule(content: string, sourceFilePath: string, servedRoot: string): Promise<{ body: string; isCacheable: boolean }> {
+      const { code, isResolved } = await moduleResolver.rewriteModuleSpecifiers(content, sourceFilePath, servedRoot);
+      return { body: code, isCacheable: isResolved };
     }
 
     // Import maps memoized per page. A map is only rebuilt when one of the
@@ -809,16 +821,18 @@ export class Server {
             : undefined;
           const servedModulePath = await moduleResolver.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot);
           if (!servedModulePath || hasHiddenSegment(stripBasePrefix(servedModulePath, servedRoot.slice(0, -1)))) {
+            moduleResolver.logUnresolvable(specifier, refererUrl?.pathname ?? servedRoot);
             stream.respond({ ':status': constants.HTTP_STATUS_NOT_FOUND });
             stream.end();
             return;
           }
           // `export * from` does not forward a default export; add it only
           // when the target module declares one.
-          let shim = `export * from '${servedModulePath}';\n`;
+          const shimTarget = JSON.stringify(servedModulePath);
+          let shim = `export * from ${shimTarget};\n`;
           const targetSource = await readFile(await moduleResolver.servedPathToSourcePath(servedModulePath, servedRoot), { encoding: 'utf-8' }).catch(() => '');
           if (/\bexport\s+default\b|\bexport\s*\{[^}]*\bdefault\b/.test(targetSource)) {
-            shim += `export { default } from '${servedModulePath}';\n`;
+            shim += `export { default } from ${shimTarget};\n`;
           }
           stream.respond({
             ':status': constants.HTTP_STATUS_OK,
@@ -1048,7 +1062,7 @@ export class Server {
             const javaScript = stripTypeScriptTypes(fileContent);
             // Rewrite bare imports to resolved URLs so module workers, which never
             // receive the page's import map, can still resolve their dependencies.
-            return resolveModules ? await moduleResolver.rewriteModuleSpecifiers(javaScript, sourceFilePath, servedRoot) : javaScript;
+            return resolveModules ? await rewriteModule(javaScript, sourceFilePath, servedRoot) : { body: javaScript, isCacheable: true };
           });
           sendCachedBody(stream, headers, responseHeaders, entry);
         }
@@ -1060,7 +1074,7 @@ export class Server {
           const modulePath = responseFilePath;
           const entry = await cachedResponse(`${servedRoot}\0${modulePath}`, await stat(modulePath), async () => {
             const fileContent = await readFile(modulePath, { encoding: 'utf-8' });
-            return moduleResolver.rewriteModuleSpecifiers(fileContent, modulePath, servedRoot);
+            return rewriteModule(fileContent, modulePath, servedRoot);
           });
           sendCachedBody(stream, headers, responseHeaders, entry);
         }
@@ -1079,7 +1093,7 @@ export class Server {
             && COMPRESSIBLE_EXTENSIONS.has(fileExtension)
             && acceptsGzip(headers)
           ) {
-            const entry = await cachedResponse(staticFilePath, fileStats, () => readFile(staticFilePath), etag);
+            const entry = await cachedResponse(staticFilePath, fileStats, async () => ({ body: await readFile(staticFilePath), isCacheable: true }), etag);
             sendCachedBody(stream, headers, responseHeaders, entry);
           }
           else {

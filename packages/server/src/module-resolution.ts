@@ -97,7 +97,8 @@ function servedPathWithinAdoptedMount(adoptedMounts: Array<{ targetPath: string;
  * Node resolution (and therefore moduleResolve) throws ERR_MODULE_NOT_FOUND when a package's
  * `main`/`exports` target has not been built yet. The server transpiles `dist/*` from `src/*`
  * on the fly, so the path is valid even though the file is absent. Locate the package through
- * its always-present `package.json` and rebuild the module URL without an existence check.
+ * its always-present `package.json` and rebuild the module URL, undefined when neither the file
+ * nor the source it would be served from exists.
  * The `package.json` lookup walks the `node_modules` chain directly (like Node's package
  * lookup) because resolving `<package>/package.json` through moduleResolve throws
  * ERR_PACKAGE_PATH_NOT_EXPORTED for packages whose `exports` map does not expose it.
@@ -127,7 +128,10 @@ async function resolveUnbuiltSpecifier(specifier: string, parentUrl: URL): Promi
     ? resolvePackageExportPath(packageJson.exports?.[`./${subPath}`]) ?? subPath
     : resolvePackageExportPath(rootExport) ?? packageJson.main ?? 'index.js';
 
-  return new URL(relativePath, packageJsonUrl);
+  const moduleUrl = new URL(relativePath, packageJsonUrl);
+  const modulePath = fileURLToPath(moduleUrl);
+  const isServed = (await stat(modulePath).catch(() => null))?.isFile() || await getSourceFilePath(toPosixPath(modulePath));
+  return isServed ? moduleUrl : undefined;
 }
 
 export type ImportMap = {
@@ -154,19 +158,21 @@ export type ImportMapBuildResult = {
 // A specifier after a space or `(`, or in `import.meta.resolve(…)`, is read whole, as
 // written; one a minifier set right against its keyword holds nothing a statement would
 // (no space, `;`, `,`, parenthesis or brace), and the keyword is no string's:
-// `"import";import"x"` names `x` once, never `;import`.
+// `"import";import"x"` names `x` once, never `;import`. A string something is added to
+// (`import('package/' + name)`, or `.concat(name)`) is the start of a specifier, not one.
 const IMPORT_KEYWORD = String.raw`(?<!['"\`\w$.])(?:\bimport\b|\bexport\b)(?:[{\s\w,*$}]*?from)?`;
-const IMPORT_STATEMENT_REGEX = new RegExp(String.raw`(?:\bimport\.meta\.resolve\s*\(\s*|${IMPORT_KEYWORD}[\s(]+)(['"])(.*?)\1|${IMPORT_KEYWORD}(['"])([^'"\s;,(){}]*)\3`, 'dg');
+const IMPORT_STATEMENT_REGEX = new RegExp(String.raw`(?:\bimport\.meta\.resolve\s*\(\s*|${IMPORT_KEYWORD}[\s(]+)(['"])((?:(?!\1).)*?)\1(?!\s*[+.])|${IMPORT_KEYWORD}(['"])([^'"\s;,(){}]*)\3`, 'dg');
 // Which of the regex's two forms named the specifier: its capture group.
 function specifierGroup(match: RegExpMatchArray): number {
   return match[2] === undefined ? 4 : 2;
 }
-const MODULE_SCRIPT_REGEX = /(<script\b[^>]*\btype\s*=\s*["']module["'][^>]*>)([\s\S]*?)<\/script>/gi;
+const MODULE_SCRIPT_REGEX = /(<script\b[^>]*\btype\s*=\s*(?:["']module["']|module(?=[\s>]))[^>]*>)([\s\S]*?)<\/script>/gi;
 const CRAWLABLE_EXTENSIONS = new Set(['.js', '.mjs', '.ts']);
 // Shared specifier classification — the import-map crawl and the module-body
 // rewrite must agree on what counts as a bare specifier.
 const RELATIVE_SPECIFIER_REGEX = /^[./]/;
-const URL_SPECIFIER_REGEX = /^[a-z][a-z0-9+.-]*:/i;
+// A full URL (node:, data:, https:, …), or a `package/` prefix: neither names a module to resolve.
+const UNRESOLVED_SPECIFIER_REGEX = /^[a-z][a-z0-9+.-]*:|\/$/i;
 
 // Dummy origin for resolving relative specifiers against served paths.
 const SERVED_PATH_BASE = 'http://internal';
@@ -309,7 +315,9 @@ export class ModuleResolver {
       moduleUrl = moduleResolve(specifier, importerUrl, MODULE_RESOLVE_CONDITIONS, true);
     }
     catch {
-      moduleUrl = await resolveUnbuiltSpecifier(specifier, importerUrl);
+      // Nothing resolves through a package.json that cannot be read, half-written by an
+      // install, or to a path no file can have (an encoded slash).
+      moduleUrl = await resolveUnbuiltSpecifier(specifier, importerUrl).catch(() => undefined);
     }
     // A module outside the root (a dependency hoisted above it) has no served
     // URL; its file:// href would only fail in the browser as an opaque
@@ -327,6 +335,11 @@ export class ModuleResolver {
     return servedPathPromise;
   }
 
+  // Quoted by JSON.stringify: the /@resolve/ route passes on what a request asked for.
+  logUnresolvable(specifier: string, importer: string): void {
+    console.log(`Unresolvable specifier ${JSON.stringify(specifier)} imported from ${importer} within the served root ${this.rootDirectory}`);
+  }
+
   /**
    * Rewrite the bare import specifiers in a served ES module to the canonical
    * served URLs they resolve to, so module resolution no longer depends on the
@@ -338,38 +351,44 @@ export class ModuleResolver {
    * them in the module body — from the importer's own location, exactly like the
    * import-map crawl does — makes the same module load in a worker too. Relative
    * specifiers and full URLs (node:, data:, https:, …) are left untouched, and an
-   * unresolvable bare specifier is left as-is so the browser error still names it.
+   * unresolvable bare specifier is left as-is so the browser error still names it, and
+   * `isResolved` is then false: installing the package changes the result, not the content.
    */
   async rewriteModuleSpecifiers(
     content: string,
     importerSourceFilePath: string,
     servedRoot: string,
-  ): Promise<string> {
+  ): Promise<{ code: string; isResolved: boolean }> {
+    let isResolved = true;
     const parentUrl = pathToFileURL(importerSourceFilePath);
     const canonicalServedPaths = new Map<string, Promise<string>>();
     const replacements = await Promise.all(
       Array.from(content.matchAll(IMPORT_STATEMENT_REGEX), async (match) => {
         const group = specifierGroup(match);
         const specifier = match[group]!;
-        // Skip relative specifiers and full URLs (node:, data:, https:, …).
-        if (RELATIVE_SPECIFIER_REGEX.test(specifier) || URL_SPECIFIER_REGEX.test(specifier)) return undefined;
+        if (RELATIVE_SPECIFIER_REGEX.test(specifier) || UNRESOLVED_SPECIFIER_REGEX.test(specifier)) return undefined;
         const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, canonicalServedPaths);
-        if (!servedModulePath) return undefined;
+        if (!servedModulePath) {
+          this.logUnresolvable(specifier, importerSourceFilePath);
+          isResolved = false;
+          return undefined;
+        }
         // Splice only the specifier span, leaving the surrounding syntax intact.
         const [start, end] = match.indices![group]!;
-        return { start, end, text: servedModulePath };
+        // A URL leaves an apostrophe as it is, and it would end the string.
+        return { start, end, text: servedModulePath.replaceAll('\'', '\\\'') };
       }),
     );
     // matchAll yields matches in source order, so the splices are already sorted.
     const splices = replacements.filter(replacement => replacement !== undefined);
-    if (!splices.length) return content;
+    if (!splices.length) return { code: content, isResolved };
     let result = '';
     let cursor = 0;
     for (const { start, end, text } of splices) {
       result += content.slice(cursor, start) + text;
       cursor = end;
     }
-    return result + content.slice(cursor);
+    return { code: result + content.slice(cursor), isResolved };
   }
 
   /**
@@ -395,16 +414,17 @@ export class ModuleResolver {
     const dependencyPaths = new Set<string>();
     // Many modules import the same package; canonicalize each resolved URL once.
     const canonicalServedPaths = new Map<string, Promise<string>>();
-    // Crawl tasks run concurrently and append newly discovered modules as the
-    // graph unfolds; the drain loop below picks the additions up, so total crawl
-    // time tracks the longest import chain rather than the module count.
-    const crawlTasks: Promise<void>[] = [];
 
-    const enqueue = (servedModulePath: string): void => {
-      if (!CRAWLABLE_EXTENSIONS.has(extname(servedModulePath))) return;
+    // Each module crawls its imports concurrently and settles once they have, so
+    // total crawl time tracks the longest import chain rather than the module
+    // count, and awaiting the page's own scripts awaits the whole graph. A module
+    // already visited is awaited by whoever reached it first.
+    const crawl = async (specifier: string, importerBaseUrl: URL): Promise<void> => {
+      const servedModulePath = URL.parse(specifier, importerBaseUrl)?.pathname;
+      if (!servedModulePath || !CRAWLABLE_EXTENSIONS.has(extname(servedModulePath))) return;
       if (visitedModulePaths.has(servedModulePath)) return;
       visitedModulePaths.add(servedModulePath);
-      crawlTasks.push(crawlModule(servedModulePath));
+      await crawlModule(servedModulePath);
     };
 
     const crawlModule = async (servedModulePath: string): Promise<void> => {
@@ -421,17 +441,17 @@ export class ModuleResolver {
       const parentUrl = pathToFileURL(importerSourceFilePath);
       await Promise.all(Array.from(content.matchAll(IMPORT_STATEMENT_REGEX), async (match) => {
         const specifier = match[specifierGroup(match)]!;
-        // Skip full URLs (node:, data:, https:, …) — nothing to map or crawl.
-        if (URL_SPECIFIER_REGEX.test(specifier)) return;
+        if (UNRESOLVED_SPECIFIER_REGEX.test(specifier)) return;
         if (RELATIVE_SPECIFIER_REGEX.test(specifier)) {
-          enqueue(new URL(specifier, importerBaseUrl).pathname);
+          await crawl(specifier, importerBaseUrl);
           return;
         }
         const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, canonicalServedPaths);
         // Leave an unresolvable specifier out of the map so the browser error
-        // names the real specifier.
+        // names the real specifier. A module's own are logged when it is served
+        // (rewriteModuleSpecifiers); an inline script's are only ever seen here.
         if (!servedModulePath) {
-          console.log(`Unresolvable specifier "${specifier}" imported from ${importerServedPath} within the served root ${this.rootDirectory}`);
+          if (importerServedPath === pageServedPath) this.logUnresolvable(specifier, importerServedPath);
           return;
         }
         const mappedPath = importMap.imports[specifier];
@@ -444,33 +464,28 @@ export class ModuleResolver {
           const scopePrefix = new URL('.', importerBaseUrl).pathname;
           (scopes[scopePrefix] ??= {})[specifier] = servedModulePath;
         }
-        enqueue(servedModulePath);
+        await crawl(servedModulePath, importerBaseUrl);
       }));
     };
 
     const pageBaseUrl = new URL(pageServedPath, SERVED_PATH_BASE);
-    let hasModuleScripts = false;
+    const scriptCrawls: Promise<void>[] = [];
     let pageSourcePathPromise: Promise<string> | undefined;
     for (const scriptMatch of htmlContent.matchAll(MODULE_SCRIPT_REGEX)) {
-      hasModuleScripts = true;
-      const sourceAttribute = scriptMatch[1].match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+      const sourceAttribute = scriptMatch[1].match(/(?<![\w.-])src\s*=\s*(?:["']([^"']+)["']|([^\s"'>]+))/i);
       if (sourceAttribute) {
-        enqueue(new URL(sourceAttribute[1], pageBaseUrl).pathname);
+        scriptCrawls.push(crawl(sourceAttribute[1] ?? sourceAttribute[2], pageBaseUrl));
       }
-      else if (scriptMatch[2]) {
+      else {
         const inlineScriptBody = scriptMatch[2];
         pageSourcePathPromise ??= this.servedPathToSourcePath(pageServedPath, servedRoot);
-        crawlTasks.push(pageSourcePathPromise
+        scriptCrawls.push(pageSourcePathPromise
           .then(pageSourceFilePath => collectImports(inlineScriptBody, pageSourceFilePath, pageServedPath)));
       }
     }
-    if (!hasModuleScripts) return { importMap, dependencyPaths: [...dependencyPaths] };
+    if (!scriptCrawls.length) return { importMap, dependencyPaths: [...dependencyPaths] };
 
-    // Elements pushed while awaiting are still visited: the array iterator
-    // re-checks the length on every step.
-    for (const crawlTask of crawlTasks) {
-      await crawlTask;
-    }
+    await Promise.all(scriptCrawls);
 
     // Import maps have no fallback for unmapped bare specifiers — a dynamic
     // import() of a computed name throws before any network request unless the

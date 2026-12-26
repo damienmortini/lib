@@ -13,13 +13,11 @@ import-map generation, dist→src mapping).
   source and reload the page.
 - **Leave HTML pointing at the built `dist/` path.** That is deliberate, not a
   bug to fix — the rewrite is keyed on it.
-- Run the server with `--resolve-modules`, or bare (`@scope/pkg`) imports will
-  not resolve in the browser.
 
 ## Run
 
 ```
-node packages/server/src/bin/index.ts --resolve-modules --port <port>
+node packages/server/src/bin/index.ts --port <port>
 ```
 
 Run the bin's TypeScript entry point directly like this rather than `npx server`:
@@ -27,4 +25,4 @@ the published bin points at `dist/bin/index.js`, which is not built in this
 checkout.
 
 [source]: ./README.md#typescript-served-from-source-no-build-step
-[import-map]: ./README.md#bare-specifiers-in-the-browser---resolve-modules
+[import-map]: ./README.md#bare-specifiers-in-the-browser
