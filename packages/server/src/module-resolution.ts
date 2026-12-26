@@ -154,9 +154,10 @@ export type ImportMapBuildResult = {
 // A specifier after a space or `(`, or in `import.meta.resolve(…)`, is read whole, as
 // written; one a minifier set right against its keyword holds nothing a statement would
 // (no space, `;`, `,`, parenthesis or brace), and the keyword is no string's:
-// `"import";import"x"` names `x` once, never `;import`.
+// `"import";import"x"` names `x` once, never `;import`. A string something is added to
+// (`import('package/' + name)`) is the start of a specifier, not one.
 const IMPORT_KEYWORD = String.raw`(?<!['"\`\w$.])(?:\bimport\b|\bexport\b)(?:[{\s\w,*$}]*?from)?`;
-const IMPORT_STATEMENT_REGEX = new RegExp(String.raw`(?:\bimport\.meta\.resolve\s*\(\s*|${IMPORT_KEYWORD}[\s(]+)(['"])(.*?)\1|${IMPORT_KEYWORD}(['"])([^'"\s;,(){}]*)\3`, 'dg');
+const IMPORT_STATEMENT_REGEX = new RegExp(String.raw`(?:\bimport\.meta\.resolve\s*\(\s*|${IMPORT_KEYWORD}[\s(]+)(['"])((?:(?!\1).)*)\1(?!\s*\+)|${IMPORT_KEYWORD}(['"])([^'"\s;,(){}]*)\3`, 'dg');
 // Which of the regex's two forms named the specifier: its capture group.
 function specifierGroup(match: RegExpMatchArray): number {
   return match[2] === undefined ? 4 : 2;
@@ -309,7 +310,8 @@ export class ModuleResolver {
       moduleUrl = moduleResolve(specifier, importerUrl, MODULE_RESOLVE_CONDITIONS, true);
     }
     catch {
-      moduleUrl = await resolveUnbuiltSpecifier(specifier, importerUrl);
+      // A package.json that cannot be read, half-written by an install, resolves nothing.
+      moduleUrl = await resolveUnbuiltSpecifier(specifier, importerUrl).catch(() => undefined);
     }
     // A module outside the root (a dependency hoisted above it) has no served
     // URL; its file:// href would only fail in the browser as an opaque
@@ -403,16 +405,17 @@ export class ModuleResolver {
     const dependencyPaths = new Set<string>();
     // Many modules import the same package; canonicalize each resolved URL once.
     const canonicalServedPaths = new Map<string, Promise<string>>();
-    // Crawl tasks run concurrently and append newly discovered modules as the
-    // graph unfolds; the drain loop below picks the additions up, so total crawl
-    // time tracks the longest import chain rather than the module count.
-    const crawlTasks: Promise<void>[] = [];
 
-    const enqueue = (servedModulePath: string): void => {
-      if (!CRAWLABLE_EXTENSIONS.has(extname(servedModulePath))) return;
+    // Each module crawls its imports concurrently and settles once they have, so
+    // total crawl time tracks the longest import chain rather than the module
+    // count, and awaiting the page's own scripts awaits the whole graph. A module
+    // already visited is awaited by whoever reached it first.
+    const crawl = async (specifier: string, importerBaseUrl: URL): Promise<void> => {
+      const servedModulePath = URL.parse(specifier, importerBaseUrl)?.pathname;
+      if (!servedModulePath || !CRAWLABLE_EXTENSIONS.has(extname(servedModulePath))) return;
       if (visitedModulePaths.has(servedModulePath)) return;
       visitedModulePaths.add(servedModulePath);
-      crawlTasks.push(crawlModule(servedModulePath));
+      await crawlModule(servedModulePath);
     };
 
     const crawlModule = async (servedModulePath: string): Promise<void> => {
@@ -432,7 +435,7 @@ export class ModuleResolver {
         // Skip full URLs (node:, data:, https:, …) — nothing to map or crawl.
         if (URL_SPECIFIER_REGEX.test(specifier)) return;
         if (RELATIVE_SPECIFIER_REGEX.test(specifier)) {
-          enqueue(new URL(specifier, importerBaseUrl).pathname);
+          await crawl(specifier, importerBaseUrl);
           return;
         }
         const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, canonicalServedPaths);
@@ -453,33 +456,28 @@ export class ModuleResolver {
           const scopePrefix = new URL('.', importerBaseUrl).pathname;
           (scopes[scopePrefix] ??= {})[specifier] = servedModulePath;
         }
-        enqueue(servedModulePath);
+        await crawl(servedModulePath, importerBaseUrl);
       }));
     };
 
     const pageBaseUrl = new URL(pageServedPath, SERVED_PATH_BASE);
-    let hasModuleScripts = false;
+    const scriptCrawls: Promise<void>[] = [];
     let pageSourcePathPromise: Promise<string> | undefined;
     for (const scriptMatch of htmlContent.matchAll(MODULE_SCRIPT_REGEX)) {
-      hasModuleScripts = true;
-      const sourceAttribute = scriptMatch[1].match(/\bsrc\s*=\s*(?:["']([^"']+)["']|([^\s"'>]+))/i);
+      const sourceAttribute = scriptMatch[1].match(/(?<![\w.-])src\s*=\s*(?:["']([^"']+)["']|([^\s"'>]+))/i);
       if (sourceAttribute) {
-        enqueue(new URL(sourceAttribute[1] ?? sourceAttribute[2], pageBaseUrl).pathname);
+        scriptCrawls.push(crawl(sourceAttribute[1] ?? sourceAttribute[2], pageBaseUrl));
       }
-      else if (scriptMatch[2]) {
+      else {
         const inlineScriptBody = scriptMatch[2];
         pageSourcePathPromise ??= this.servedPathToSourcePath(pageServedPath, servedRoot);
-        crawlTasks.push(pageSourcePathPromise
+        scriptCrawls.push(pageSourcePathPromise
           .then(pageSourceFilePath => collectImports(inlineScriptBody, pageSourceFilePath, pageServedPath)));
       }
     }
-    if (!hasModuleScripts) return { importMap, dependencyPaths: [...dependencyPaths] };
+    if (!scriptCrawls.length) return { importMap, dependencyPaths: [...dependencyPaths] };
 
-    // Elements pushed while awaiting are still visited: the array iterator
-    // re-checks the length on every step.
-    for (const crawlTask of crawlTasks) {
-      await crawlTask;
-    }
+    await Promise.all(scriptCrawls);
 
     // Import maps have no fallback for unmapped bare specifiers — a dynamic
     // import() of a computed name throws before any network request unless the

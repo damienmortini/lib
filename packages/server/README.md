@@ -136,9 +136,10 @@ answered from `src/`.
   not enumerated.
 - A specifier that cannot be resolved is left out of the map on purpose, so the
   browser's error names the real specifier. The server logs it too, with the
-  module that imports it, when it serves that module. A computed `import()` of a
-  package that is not installed is the exception: the browser throws before it
-  asks the server for anything.
+  module that imports it, the first time it serves that version of the module —
+  including one the page's own import map resolves, which it does not read. A
+  computed `import()` of a package that is not installed is not logged: the
+  browser throws before it asks the server for anything.
 - A specifier that resolves outside the served root — a dependency hoisted to a
   workspace's `node_modules` above a package the server was started from — has
   no served URL, so it counts as unresolvable; the log names the served root. Serve

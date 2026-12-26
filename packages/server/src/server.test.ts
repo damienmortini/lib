@@ -234,6 +234,12 @@ describe('forwarded prefix', () => {
     );
     await writeFile(join(fixturePath, 'module.js'), 'import { demo } from \'demo-package\';\nconsole.log(demo);');
     await writeFile(join(fixturePath, 'unresolved.js'), 'import \'missing-from-module\';');
+    await mkdir(join(fixturePath, 'node_modules', 'broken-package'), { recursive: true });
+    await writeFile(join(fixturePath, 'node_modules', 'broken-package', 'package.json'), '{"name":');
+    await writeFile(join(fixturePath, 'broken-1.js'), 'import \'broken-package\'; import(\'//\' + location.host + \'/x.js\');');
+    await writeFile(join(fixturePath, 'broken-2.js'), 'import \'broken-package\';');
+    await writeFile(join(fixturePath, 'broken.html'), '<head></head><script type="module" src="/broken-1.js"></script><script type="module" src="/broken-2.js"></script>');
+    await writeFile(join(fixturePath, 'computed.js'), 'import(\'demo-package/\' + name + \'.js\');');
     // Attributes without quotes, which HTML allows.
     await writeFile(join(fixturePath, 'unresolved.html'), '<head></head><script type=module src=/unresolved.js></script><script type=module>import \'missing-inline\';</script>');
     await writeFile(join(fixturePath, 'index.html'), '<html><head><title>test</title></head><body></body></html>');
@@ -302,7 +308,19 @@ describe('forwarded prefix', () => {
     }
   });
 
-  it('serves pages and modules as they are on disk with resolveModules off', async () => {
+  it('serves a page whose modules import a package an install left half-written', async () => {
+    // Two modules, so that a crawl failing twice is not an unhandled rejection either.
+    const { status, body } = await fetchResponse(boundPort(server), '/broken.html');
+    strictEqual(status, 200);
+    ok(body.includes('/@resolve/demo-package'), `expected the import map, got: ${body}`);
+  });
+
+  it('leaves the start of a computed specifier as written', async () => {
+    const source = await fetchBody(boundPort(server), '/computed.js');
+    strictEqual(source, await readFile(join(fixturePath, 'computed.js'), 'utf8'));
+  });
+
+  it('leaves specifiers as written with resolveModules off', async () => {
     const untouchedServer = new Server({ rootPath: fixturePath, resolveModules: false, port: 0 });
     try {
       await untouchedServer.ready;

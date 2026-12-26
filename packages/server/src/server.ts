@@ -174,7 +174,7 @@ type ServerOptions = {
   rootPath?: string;
   /**
    * Resolve bare specifiers for the browser: an import map in each page, and rewritten
-   * imports in each module. On by default; `false` serves both as they are on disk.
+   * imports in each module. On by default; `false` leaves their specifiers as written.
    */
   resolveModules?: boolean;
   watchIgnore?: Array<string | RegExp>;
