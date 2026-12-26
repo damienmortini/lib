@@ -1223,6 +1223,9 @@ export class Server {
      * Handle HTTP/1.1 WebSocket proxy upgrades
      */
     this.http2SecureServer.on('upgrade', (request, socket, head) => {
+      // Before any answer: a client that resets the connection would otherwise end the process.
+      socket.on('error', () => socket.destroy());
+
       const { servedPath, authorized } = readRequest(request);
 
       if (!authorized) {
