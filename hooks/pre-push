@@ -21,7 +21,7 @@ repository=$(git rev-parse --show-toplevel)
 status=0
 zero=0000000000000000000000000000000000000000
 
-while read -r _local_ref local_sha _remote_ref _remote_sha; do
+while read -r _local_ref local_sha _remote_ref remote_sha; do
   # Deleting a remote branch publishes no prose.
   [ "$local_sha" = "$zero" ] && continue
 
@@ -29,7 +29,11 @@ while read -r _local_ref local_sha _remote_ref _remote_sha; do
   # last pushed: rebased onto main, it also carries main's commits, already public and past
   # amending. In topological order the last one has only public parents, whatever the dates
   # say, so the range from there leaves none of them out.
-  first=$(git rev-list --topo-order "$local_sha" --not --remotes="$1") || exit 1
+  #
+  # What the remote's branch stands on counts too, where this clone has it: a push to a URL,
+  # or to a remote never fetched, has no other record of what is there.
+  git cat-file -e "$remote_sha" 2>/dev/null || remote_sha=
+  first=$(git rev-list --topo-order "$local_sha" --not --remotes="$1" ${remote_sha:+"$remote_sha"}) || exit 1
   first=$(printf '%s' "$first" | tail -n 1)
   [ -n "$first" ] || continue
 

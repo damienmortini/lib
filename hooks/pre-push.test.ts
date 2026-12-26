@@ -39,6 +39,10 @@ test('checks the commits a rebased branch adds, and not those main already publi
     git('push', '--quiet', '--force', 'origin', 'change');
     assert.equal(await readFile(log, 'utf8'), 'first\nsecond\nfirst\n');
 
+    commit('third');
+    git('push', '--quiet', path.join(directory, 'remote'), 'change');
+    assert.equal(await readFile(log, 'utf8'), 'first\nsecond\nfirst\nthird\n', 'a remote known by its URL alone');
+
     commit('leak');
     assert.throws(() => git('push', '--quiet', 'origin', 'change'));
 
