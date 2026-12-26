@@ -239,7 +239,8 @@ describe('forwarded prefix', () => {
     await writeFile(join(fixturePath, 'broken-1.js'), 'import \'broken-package\'; import(\'//\' + location.host + \'/x.js\');');
     await writeFile(join(fixturePath, 'broken-2.js'), 'import \'broken-package\'; import \'demo-package/a%2Fb.js\';');
     await writeFile(join(fixturePath, 'broken.html'), '<head></head><script type="module" src="/broken-1.js"></script><script type="module" src="/broken-2.js"></script>');
-    await writeFile(join(fixturePath, 'computed.js'), 'import(\'demo-package/\' + name + \'.js\'); import(\'demo-package/\'.concat(name));');
+    await writeFile(join(fixturePath, 'computed.js'), 'import(\'demo-package/\' + name + \'.js\'); import(\'demo-package/\'.concat(name)); import.meta.resolve(\'demo-package/\');');
+    await writeFile(join(fixturePath, 'late.js'), 'import \'late-package\';');
     // Attributes without quotes, which HTML allows.
     await writeFile(join(fixturePath, 'unresolved.html'), '<head></head><script type=module src=/unresolved.js></script><script type=module>import \'missing-inline\';</script>');
     await writeFile(join(fixturePath, 'index.html'), '<html><head><title>test</title></head><body></body></html>');
@@ -313,6 +314,14 @@ describe('forwarded prefix', () => {
     const { status, body } = await fetchResponse(boundPort(server), '/broken.html');
     strictEqual(status, 200);
     ok(body.includes('/@resolve/demo-package'), `expected the import map, got: ${body}`);
+  });
+
+  it('resolves an import once its package is installed, the importing module unchanged', async () => {
+    ok((await fetchBody(boundPort(server), '/late.js')).includes('\'late-package\''));
+    await mkdir(join(fixturePath, 'node_modules', 'late-package'));
+    await writeFile(join(fixturePath, 'node_modules', 'late-package', 'package.json'), '{"name":"late-package","main":"index.js"}');
+    await writeFile(join(fixturePath, 'node_modules', 'late-package', 'index.js'), '');
+    ok((await fetchBody(boundPort(server), '/late.js')).includes('\'/node_modules/late-package/index.js\''));
   });
 
   it('leaves the start of a computed specifier as written', async () => {

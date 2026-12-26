@@ -171,7 +171,8 @@ const CRAWLABLE_EXTENSIONS = new Set(['.js', '.mjs', '.ts']);
 // Shared specifier classification — the import-map crawl and the module-body
 // rewrite must agree on what counts as a bare specifier.
 const RELATIVE_SPECIFIER_REGEX = /^[./]/;
-const URL_SPECIFIER_REGEX = /^[a-z][a-z0-9+.-]*:/i;
+// A full URL (node:, data:, https:, …), or a `package/` prefix: neither names a module to resolve.
+const UNRESOLVED_SPECIFIER_REGEX = /^[a-z][a-z0-9+.-]*:|\/$/i;
 
 // Dummy origin for resolving relative specifiers against served paths.
 const SERVED_PATH_BASE = 'http://internal';
@@ -350,24 +351,26 @@ export class ModuleResolver {
    * them in the module body — from the importer's own location, exactly like the
    * import-map crawl does — makes the same module load in a worker too. Relative
    * specifiers and full URLs (node:, data:, https:, …) are left untouched, and an
-   * unresolvable bare specifier is left as-is so the browser error still names it.
+   * unresolvable bare specifier is left as-is so the browser error still names it, and
+   * `isResolved` is then false: installing the package changes the result, not the content.
    */
   async rewriteModuleSpecifiers(
     content: string,
     importerSourceFilePath: string,
     servedRoot: string,
-  ): Promise<string> {
+  ): Promise<{ code: string; isResolved: boolean }> {
+    let isResolved = true;
     const parentUrl = pathToFileURL(importerSourceFilePath);
     const canonicalServedPaths = new Map<string, Promise<string>>();
     const replacements = await Promise.all(
       Array.from(content.matchAll(IMPORT_STATEMENT_REGEX), async (match) => {
         const group = specifierGroup(match);
         const specifier = match[group]!;
-        // Skip relative specifiers and full URLs (node:, data:, https:, …).
-        if (RELATIVE_SPECIFIER_REGEX.test(specifier) || URL_SPECIFIER_REGEX.test(specifier)) return undefined;
+        if (RELATIVE_SPECIFIER_REGEX.test(specifier) || UNRESOLVED_SPECIFIER_REGEX.test(specifier)) return undefined;
         const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, canonicalServedPaths);
         if (!servedModulePath) {
           this.logUnresolvable(specifier, importerSourceFilePath);
+          isResolved = false;
           return undefined;
         }
         // Splice only the specifier span, leaving the surrounding syntax intact.
@@ -378,14 +381,14 @@ export class ModuleResolver {
     );
     // matchAll yields matches in source order, so the splices are already sorted.
     const splices = replacements.filter(replacement => replacement !== undefined);
-    if (!splices.length) return content;
+    if (!splices.length) return { code: content, isResolved };
     let result = '';
     let cursor = 0;
     for (const { start, end, text } of splices) {
       result += content.slice(cursor, start) + text;
       cursor = end;
     }
-    return result + content.slice(cursor);
+    return { code: result + content.slice(cursor), isResolved };
   }
 
   /**
@@ -438,8 +441,7 @@ export class ModuleResolver {
       const parentUrl = pathToFileURL(importerSourceFilePath);
       await Promise.all(Array.from(content.matchAll(IMPORT_STATEMENT_REGEX), async (match) => {
         const specifier = match[specifierGroup(match)]!;
-        // Skip full URLs (node:, data:, https:, …) — nothing to map or crawl.
-        if (URL_SPECIFIER_REGEX.test(specifier)) return;
+        if (UNRESOLVED_SPECIFIER_REGEX.test(specifier)) return;
         if (RELATIVE_SPECIFIER_REGEX.test(specifier)) {
           await crawl(specifier, importerBaseUrl);
           return;

@@ -136,8 +136,8 @@ request is then answered from there.
   not enumerated.
 - A specifier that cannot be resolved is left out of the map on purpose, so the
   browser's error names the real specifier. The server logs it too, with the
-  module that imports it, the first time it serves that version of the module —
-  including one the page's own import map resolves, which it does not read. A
+  module that imports it, each time it serves that module — including one the
+  page's own import map resolves, which it does not read. A
   computed `import()` of a package that is not installed is not logged: the
   browser throws before it asks the server for anything.
 - A specifier that resolves outside the served root — a dependency hoisted to a
