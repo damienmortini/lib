@@ -192,6 +192,8 @@ describe('a resolver anchored somewhere other than the process working directory
     const computed = await resolver.buildImportMap(`${pageMap}<script type="module">import(name);</script>`, '/index.html', '/');
     strictEqual(computed.importMap.imports['demo-package'], undefined);
     strictEqual(computed.importMap.imports['demo-package/'], '/@resolve/demo-package/');
+    const commented = await resolver.buildImportMap(`<!-- ${pageMap} --><script type="module">import(name);</script>`, '/index.html', '/');
+    strictEqual(commented.importMap.imports['demo-package'], '/@resolve/demo-package');
     const reached = await resolver.buildImportMap(`${pageMap}<script type="module" src="/module.js"></script>`, '/index.html', '/');
     strictEqual(reached.importMap.imports['demo-package'], '/node_modules/demo-package/index.js', 'the module body is rewritten to this copy, so the page loads one');
   });

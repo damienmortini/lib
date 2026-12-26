@@ -150,7 +150,8 @@ request is then answered from there.
   order with the earlier map winning on a conflicting key, so a page's own
   hand-authored `<script type="importmap">` cannot override an entry for a
   specifier the crawl reached. It does win for the names the crawl did not reach,
-  whose `/@resolve/` fallback is then left out. To map a reached package
+  whose `/@resolve/` fallback is then left out, key by key: mapping `@app/` leaves
+  the entry of an installed `@app/widget` in place. To map a reached package
   elsewhere, pass `--no-resolve-modules` (`resolveModules: false`), which injects
   no map and serves module bodies with their specifiers as written.
   (`--resolve-modules`, from when this was opt-in, is still accepted and changes

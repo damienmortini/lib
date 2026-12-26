@@ -167,12 +167,15 @@ function specifierGroup(match: RegExpMatchArray): number {
   return match[2] === undefined ? 4 : 2;
 }
 const MODULE_SCRIPT_REGEX = /(<script\b[^>]*\btype\s*=\s*(?:["']module["']|module(?=[\s>]))[^>]*>)([\s\S]*?)<\/script>/gi;
-const IMPORT_MAP_SCRIPT_REGEX = /<script\b[^>]*\btype\s*=\s*(?:["']importmap["']|importmap(?=[\s>]))[^>]*>([\s\S]*?)<\/script>/gi;
+// Comments and scripts, whichever opens first, so neither is looked for inside the other.
+const COMMENT_OR_SCRIPT_REGEX = /<!--(?:-?>|[\s\S]*?-->)|<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+const IMPORT_MAP_TYPE_REGEX = /\btype\s*=\s*(?:["']importmap["']|importmap(?=\s|$))/i;
 
 // The specifiers a page's own import maps give an address to. A map that does not
 // parse gives none, in the browser as here.
 function pageMappedSpecifiers(htmlContent: string): Set<string> {
-  return new Set(Array.from(htmlContent.matchAll(IMPORT_MAP_SCRIPT_REGEX)).flatMap(([, content]) => {
+  return new Set(Array.from(htmlContent.matchAll(COMMENT_OR_SCRIPT_REGEX)).flatMap(([, attributes, content]) => {
+    if (!attributes || !IMPORT_MAP_TYPE_REGEX.test(attributes)) return [];
     try {
       return Object.keys((JSON.parse(content) as Partial<ImportMap>).imports ?? {});
     }
@@ -467,7 +470,8 @@ export class ModuleResolver {
         // names the real specifier. A module's own are logged when it is served
         // (rewriteModuleSpecifiers); an inline script's are only ever seen here.
         if (!servedModulePath) {
-          if (importerServedPath === pageServedPath && !mappedSpecifiers.has(specifier)) this.logUnresolvable(specifier, importerServedPath);
+          const isMappedByPage = [...mappedSpecifiers].some(mapped => specifier === mapped || (mapped.endsWith('/') && specifier.startsWith(mapped)));
+          if (importerServedPath === pageServedPath && !isMappedByPage) this.logUnresolvable(specifier, importerServedPath);
           return;
         }
         const mappedPath = importMap.imports[specifier];
