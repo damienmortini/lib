@@ -709,6 +709,8 @@ describe('protocols', { timeout: 30_000 }, () => {
     // Which reset lands while the refusal is being written is up to timing, so there are several.
     for (let attempt = 0; attempt < 30; attempt++) {
       const connection = connectTcp(boundPort(server), 'localhost');
+      // Node crashes when TLS wraps a socket that then moves on to the next address of its host.
+      await once(connection, 'connect');
       const socket = connectTls({ socket: connection, rejectUnauthorized: false });
       socket.on('error', () => {});
       await once(socket, 'secureConnect');
