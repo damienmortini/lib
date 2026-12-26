@@ -11,7 +11,7 @@ import { constants, createSecureServer, type Http2SecureServer, type IncomingHtt
 import { request as httpsRequest } from 'https';
 import mimeTypes from 'mime-types';
 import { type AddressInfo, connect as netConnect, isIP } from 'net';
-import { hostname, networkInterfaces as getNetworkInterfaces } from 'os';
+import { homedir, hostname, networkInterfaces as getNetworkInterfaces } from 'os';
 // `rootDirectory` is posix-normalized and a request path is always posix, so the disk path
 // built from them is resolved with posix semantics rather than the platform's.
 import { extname, join } from 'path';
@@ -35,7 +35,10 @@ const WS_PROXY_SKIP_HEADERS = new Set(['connection', 'upgrade', 'sec-websocket-k
 // Path (under the mount prefix) the injected client opens for live reload.
 const LIVE_RELOAD_PATH = '/@livereload';
 
-const certificatesDirectory = join(import.meta.dirname, '../certificates');
+// Per-user data, shared by every install of the server.
+function getCertificatesDirectory(): string {
+  return join(homedir(), '.local/share/damienmortini-server/.certificates');
+}
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 
@@ -242,6 +245,7 @@ function checkBasicAuth(authorizationHeader: string | string[] | undefined, expe
  * certificate beside another's key — that pair is regenerated, not served.
  */
 async function readCertificatePair(name: string): Promise<{ cert: string; key: string; certificate: X509Certificate } | undefined> {
+  const certificatesDirectory = getCertificatesDirectory();
   try {
     const [cert, key] = await Promise.all([
       readFile(`${certificatesDirectory}/${name}.crt`, { encoding: 'utf-8' }),
@@ -263,9 +267,9 @@ async function readCertificatePair(name: string): Promise<{ cert: string; key: s
  */
 async function writeCertificatePair(name: string, { cert, key }: { cert: string; key: string }): Promise<void> {
   await Promise.all(Object.entries({ crt: cert, key }).map(async ([extension, content]) => {
-    const path = `${certificatesDirectory}/${name}.${extension}`;
+    const path = `${getCertificatesDirectory()}/${name}.${extension}`;
     const temporaryPath = `${path}.${process.pid}-${randomBytes(6).toString('hex')}.tmp`;
-    await writeFile(temporaryPath, content);
+    await writeFile(temporaryPath, content, { mode: 0o600 });
     await rename(temporaryPath, path);
   }));
 }
@@ -273,7 +277,8 @@ async function writeCertificatePair(name: string, { cert, key }: { cert: string;
 async function loadOrCreateCertificate(certificateAddresses: string[]): Promise<{ cert: string; key: string }> {
   const addressesString = certificateAddresses.join('_');
 
-  await mkdir(certificatesDirectory, { recursive: true });
+  const certificatesDirectory = getCertificatesDirectory();
+  await mkdir(certificatesDirectory, { recursive: true, mode: 0o700 });
 
   const certificateAuthority = await readCertificatePair('certificate-authority');
   let certificateAuthorityCertificate = certificateAuthority?.cert;
@@ -285,7 +290,7 @@ async function loadOrCreateCertificate(certificateAddresses: string[]): Promise<
     const certificateAuthorityExpirationDate = new Date();
     certificateAuthorityExpirationDate.setFullYear(certificateAuthorityExpirationDate.getFullYear() + 10);
 
-    const certificateAuthorityPems = await generateSelfSignedCertificate([{ name: 'commonName', value: `Development CA (${hostname()})` }],
+    const certificateAuthorityPems = await generateSelfSignedCertificate([{ name: 'commonName', value: `Dev server CA (${hostname()})` }],
       {
         keySize: 2048,
         algorithm: 'sha256',
