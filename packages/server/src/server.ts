@@ -675,7 +675,7 @@ export class Server {
 
             response.writeHead(proxyResponse.statusCode || 502, responseHeaders);
             // HTTP/1.1 holds the headers for the first of the body, which an event stream may be
-            // long in sending.
+            // long in sending. Node's types leave the method out of an HTTP/2 response.
             if ('flushHeaders' in response) response.flushHeaders();
 
             proxyResponse.on('error', (error) => {
@@ -1058,8 +1058,16 @@ export class Server {
             });
             // `pipe` rather than `pipeline`: a client going away mid-file is routine, not an
             // error to raise on the stream and log. The read is stopped by hand instead.
-            // Bounded even for the whole file, which may have grown past the length just declared.
-            const file = createReadStream(staticFilePath, { start, end: Math.max(end, 0) });
+            if (size === 0) {
+              response.end();
+              return;
+            }
+            // Exactly the length just declared, since a file being written may have changed size:
+            // over HTTP/1.1 a byte more or less would shift every later answer on the connection.
+            const file = createReadStream(staticFilePath, { start, end });
+            file.on('end', () => {
+              if (file.bytesRead <= end - start) response.destroy(new Error(`${staticFilePath} shrank while it was served`));
+            });
             // The file was stat-ed a few lines up, so an error here means it changed under
             // us — logged like every other failure in this handler rather than swallowed.
             file.on('error', (readError) => {
