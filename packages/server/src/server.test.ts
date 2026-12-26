@@ -2,15 +2,18 @@ import { ok, rejects, strictEqual } from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
 import { createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage } from 'node:http';
 import { connect } from 'node:http2';
-import type { AddressInfo } from 'node:net';
+import { request as httpsRequest } from 'node:https';
+import { type AddressInfo, connect as connectTcp } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { text } from 'node:stream/consumers';
 import { after, before, describe, it, mock } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
+import { connect as connectTls } from 'node:tls';
 
 import { Server } from './server.ts';
 
@@ -614,6 +617,169 @@ describe('range requests', () => {
 
     const { status } = await fetchResponse(boundPort(server), '/clip.mp4');
     strictEqual(status, 200, 'expected the server to keep serving after a cancelled stream');
+  });
+});
+
+describe('protocols', { timeout: 30_000 }, () => {
+  const authorization = `Basic ${Buffer.from('user:password').toString('base64')}`;
+  const proxiedUrls: string[] = [];
+  const target = createServer(async (request, response) => {
+    proxiedUrls.push(request.url ?? '');
+    response.end(`${request.method} ${request.headers['x-forwarded-host']} ${await text(request)}`);
+  }).on('upgrade', (_request, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: echo\r\n\r\n');
+    socket.pipe(socket);
+  });
+  let rootPath: string;
+  let server: Server;
+
+  before(async () => {
+    await once(target.listen(0, '127.0.0.1'), 'listening');
+    rootPath = await mkdtemp(join(tmpdir(), 'server-protocols-'));
+    await writeFile(join(rootPath, 'clip.mp4'), '0123456789');
+    const targetUrl = `http://127.0.0.1:${(target.address() as AddressInfo).port}`;
+    server = new Server({
+      rootPath,
+      port: 0,
+      auth: 'user:password',
+      proxy: { '/api': targetUrl, '//': targetUrl, '/unreachable': 'http://127.0.0.1:1' },
+    });
+    await server.ready;
+  });
+
+  after(async () => {
+    await server.close();
+    target.closeAllConnections();
+    target.close();
+    await rm(rootPath, { recursive: true, force: true });
+  });
+
+  // `https` speaks HTTP/1.1 only.
+  function requestHttp1(path: string, { method, headers }: { method?: string; headers?: Record<string, string> } = {}) {
+    return httpsRequest({ host: 'localhost', port: boundPort(server), path, method, headers: { authorization, ...headers }, rejectUnauthorized: false });
+  }
+
+  async function fetchHttp1(path: string, options?: Parameters<typeof requestHttp1>[1], body?: string): Promise<IncomingMessage> {
+    const [response] = await once(requestHttp1(path, options).end(body), 'response');
+    return response;
+  }
+
+  it('answers an HTTP/1.1 request for a file, and a range of it', async () => {
+    const whole = await fetchHttp1('/clip.mp4');
+    strictEqual(whole.httpVersion, '1.1');
+    strictEqual(whole.statusCode, 200);
+    strictEqual(await text(whole), '0123456789');
+
+    const range = await fetchHttp1('/clip.mp4', { headers: { range: 'bytes=2-5' } });
+    strictEqual(range.statusCode, 206);
+    strictEqual(await text(range), '2345');
+  });
+
+  it('answers every HTTP/1.1 request sent ahead on one connection, past a body its target left unread', async () => {
+    const socket = connectTls({ host: 'localhost', port: boundPort(server), rejectUnauthorized: false });
+    const file = `GET /clip.mp4 HTTP/1.1\r\nHost: localhost\r\nAuthorization: ${authorization}\r\n`;
+    const body = 'x'.repeat(1024 * 1024);
+    socket.write(`${file}\r\nPOST /unreachable HTTP/1.1\r\nHost: localhost\r\nAuthorization: ${authorization}\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
+    socket.write(`${file}\r\n${file}Connection: close\r\n\r\n`);
+    strictEqual((await text(socket)).match(/(?<=HTTP\/1\.1 )\d+/g)?.join(), '200,502,200,200');
+  });
+
+  it('hangs up over HTTP/1.1 when a file shrinks while it is served, rather than answer the next request inside it', async () => {
+    const path = join(rootPath, 'shrinking.mp4');
+    await writeFile(path, 'x'.repeat(32 * 1024 * 1024));
+    const socket = connectTls({ host: 'localhost', port: boundPort(server), rejectUnauthorized: false });
+    socket.on('error', () => {});
+    const request = (name: string) => `GET /${name} HTTP/1.1\r\nHost: localhost\r\nAuthorization: ${authorization}\r\n\r\n`;
+    socket.write(request('shrinking.mp4') + request('clip.mp4'));
+    // Left unread past its first bytes, the answer is still being sent when the file is cut.
+    await once(socket, 'readable');
+    await truncate(path, 1024 * 1024);
+    let received = '';
+    socket.on('data', (chunk: Buffer) => {
+      received += chunk.toString('latin1');
+    });
+    await once(socket, 'close');
+    strictEqual(received.match(/HTTP\/1\.1 200/g)?.length, 1);
+  });
+
+  it('survives clients that reset a refused WebSocket upgrade', async () => {
+    // Watched rather than awaited: in this process the test runner catches what would end a server's.
+    const onUncaught = mock.fn();
+    process.on('uncaughtExceptionMonitor', onUncaught);
+    // Which reset lands while the refusal is being written is up to timing, so there are several.
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const connection = connectTcp(boundPort(server), 'localhost');
+      // Node crashes when TLS wraps a socket that then moves on to the next address of its host.
+      await once(connection, 'connect');
+      const socket = connectTls({ socket: connection, rejectUnauthorized: false });
+      socket.on('error', () => {});
+      await once(socket, 'secureConnect');
+      socket.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nContent-Length: 1\r\n\r\n');
+      await setTimeout(attempt % 5 * 2);
+      connection.resetAndDestroy();
+    }
+    const response = await fetchHttp1('/clip.mp4');
+    strictEqual(await text(response), '0123456789');
+    process.off('uncaughtExceptionMonitor', onUncaught);
+    strictEqual(onUncaught.mock.callCount(), 0);
+  });
+
+  it('proxies to its target alone, whatever host the path starts with', async () => {
+    const response = await fetchHttp1('//other-host.invalid/file');
+    strictEqual(response.statusCode, 200);
+    response.resume();
+    strictEqual(proxiedUrls.at(-1), '//other-host.invalid/file');
+  });
+
+  it('refuses an HTTP/1.1 request without the credentials', async () => {
+    const response = await fetchHttp1('/clip.mp4', { headers: { authorization: '' } });
+    strictEqual(response.statusCode, 401);
+    response.resume();
+  });
+
+  it('proxies an HTTP/1.1 request with its body', async () => {
+    const response = await fetchHttp1('/api', { method: 'POST' }, 'body');
+    strictEqual(await text(response), `POST localhost:${boundPort(server)} body`);
+  });
+
+  it('keeps a proxied body of unknown length inside its request', async () => {
+    const expected = `DELETE localhost:${boundPort(server)} body`;
+    const response = await fetchHttp1('/api', { method: 'DELETE', headers: { 'transfer-encoding': 'chunked' } }, 'body');
+    strictEqual(await text(response), expected);
+
+    const session = connect(`https://localhost:${boundPort(server)}`, { rejectUnauthorized: false });
+    const stream = session.request({ ':method': 'DELETE', ':path': '/api', authorization }, { endStream: false });
+    stream.end('body');
+    strictEqual(await text(stream), expected);
+    session.close();
+  });
+
+  it('proxies a WebSocket opened over HTTP/1.1', async () => {
+    const request = requestHttp1('/api', { headers: { connection: 'Upgrade', upgrade: 'websocket' } }).end();
+    const [response, socket] = await once(request, 'upgrade');
+    strictEqual(response.headers['sec-websocket-protocol'], 'echo');
+    socket.write('frame');
+    strictEqual(String((await once(socket, 'data'))[0]), 'frame');
+    socket.destroy();
+  });
+
+  it('proxies a WebSocket opened over HTTP/2, only with the credentials', async () => {
+    const session = connect(`https://localhost:${boundPort(server)}`, { rejectUnauthorized: false });
+    await once(session, 'remoteSettings');
+    const webSocketHeaders = { ':method': 'CONNECT', ':protocol': 'websocket', ':path': '/api' };
+
+    const refused = session.request(webSocketHeaders);
+    strictEqual((await once(refused, 'response'))[0][':status'], 401);
+    refused.destroy();
+
+    const stream = session.request({ ...webSocketHeaders, authorization });
+    const [headers] = await once(stream, 'response');
+    strictEqual(headers[':status'], 200);
+    strictEqual(headers['sec-websocket-protocol'], 'echo');
+    stream.write('frame');
+    strictEqual(String((await once(stream, 'data'))[0]), 'frame');
+    stream.destroy();
+    session.close();
   });
 });
 

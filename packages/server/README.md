@@ -1,6 +1,6 @@
 # @damienmortini/server
 
-Simple live reloading HTTP2 server for development
+Simple live reloading HTTP2 server for development, which answers HTTP/1.1 clients too
 
 ```
 npx server [--path <path>] [--root <path>] [--base <base>] [--port <port>] [--host <address>]
