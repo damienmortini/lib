@@ -2,16 +2,17 @@ import { ok, rejects, strictEqual } from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
 import { createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
 import { connect } from 'node:http2';
 import { request as httpsRequest } from 'node:https';
-import type { AddressInfo } from 'node:net';
+import { type AddressInfo, connect as connectTcp } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { text } from 'node:stream/consumers';
 import { after, before, describe, it, mock } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { connect as connectTls } from 'node:tls';
 
 import { Server } from './server.ts';
@@ -681,6 +682,44 @@ describe('protocols', { timeout: 30_000 }, () => {
     socket.write(`${file}\r\nPOST /unreachable HTTP/1.1\r\nHost: localhost\r\nAuthorization: ${authorization}\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
     socket.write(`${file}\r\n${file}Connection: close\r\n\r\n`);
     strictEqual((await text(socket)).match(/(?<=HTTP\/1\.1 )\d+/g)?.join(), '200,502,200,200');
+  });
+
+  it('hangs up over HTTP/1.1 when a file shrinks while it is served, rather than answer the next request inside it', async () => {
+    const path = join(rootPath, 'shrinking.mp4');
+    await writeFile(path, 'x'.repeat(32 * 1024 * 1024));
+    const socket = connectTls({ host: 'localhost', port: boundPort(server), rejectUnauthorized: false });
+    socket.on('error', () => {});
+    const request = (name: string) => `GET /${name} HTTP/1.1\r\nHost: localhost\r\nAuthorization: ${authorization}\r\n\r\n`;
+    socket.write(request('shrinking.mp4') + request('clip.mp4'));
+    // Left unread past its first bytes, the answer is still being sent when the file is cut.
+    await once(socket, 'readable');
+    await truncate(path, 1024 * 1024);
+    let received = '';
+    socket.on('data', (chunk: Buffer) => {
+      received += chunk.toString('latin1');
+    });
+    await once(socket, 'close');
+    strictEqual(received.match(/HTTP\/1\.1 200/g)?.length, 1);
+  });
+
+  it('survives clients that reset a refused WebSocket upgrade', async () => {
+    // Watched rather than awaited: in this process the test runner catches what would end a server's.
+    const onUncaught = mock.fn();
+    process.on('uncaughtExceptionMonitor', onUncaught);
+    // Which reset lands while the refusal is being written is up to timing, so there are several.
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const connection = connectTcp(boundPort(server), 'localhost');
+      const socket = connectTls({ socket: connection, rejectUnauthorized: false });
+      socket.on('error', () => {});
+      await once(socket, 'secureConnect');
+      socket.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nContent-Length: 1\r\n\r\n');
+      await setTimeout(attempt % 5 * 2);
+      connection.resetAndDestroy();
+    }
+    const response = await fetchHttp1('/clip.mp4');
+    strictEqual(await text(response), '0123456789');
+    process.off('uncaughtExceptionMonitor', onUncaught);
+    strictEqual(onUncaught.mock.callCount(), 0);
   });
 
   it('proxies to its target alone, whatever host the path starts with', async () => {
