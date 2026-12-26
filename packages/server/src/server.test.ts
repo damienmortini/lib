@@ -654,31 +654,36 @@ describe('protocols', { timeout: 30_000 }, () => {
     return httpsRequest({ host: 'localhost', port: boundPort(server), path, method, headers: { authorization, ...headers }, rejectUnauthorized: false });
   }
 
+  async function fetchHttp1(path: string, options?: Parameters<typeof requestHttp1>[1], body?: string): Promise<IncomingMessage> {
+    const [response] = await once(requestHttp1(path, options).end(body), 'response');
+    return response;
+  }
+
   it('answers an HTTP/1.1 request for a file, and a range of it', async () => {
-    const [whole] = await once(requestHttp1('/clip.mp4').end(), 'response') as [IncomingMessage];
+    const whole = await fetchHttp1('/clip.mp4');
     strictEqual(whole.httpVersion, '1.1');
     strictEqual(whole.statusCode, 200);
     strictEqual(await text(whole), '0123456789');
 
-    const [range] = await once(requestHttp1('/clip.mp4', { headers: { range: 'bytes=2-5' } }).end(), 'response') as [IncomingMessage];
+    const range = await fetchHttp1('/clip.mp4', { headers: { range: 'bytes=2-5' } });
     strictEqual(range.statusCode, 206);
     strictEqual(await text(range), '2345');
   });
 
   it('refuses an HTTP/1.1 request without the credentials', async () => {
-    const [response] = await once(requestHttp1('/clip.mp4', { headers: { authorization: '' } }).end(), 'response') as [IncomingMessage];
+    const response = await fetchHttp1('/clip.mp4', { headers: { authorization: '' } });
     strictEqual(response.statusCode, 401);
     response.resume();
   });
 
   it('proxies an HTTP/1.1 request with its body', async () => {
-    const [response] = await once(requestHttp1('/api', { method: 'POST' }).end('body'), 'response') as [IncomingMessage];
+    const response = await fetchHttp1('/api', { method: 'POST' }, 'body');
     strictEqual(await text(response), `POST localhost:${boundPort(server)} body`);
   });
 
   it('keeps a proxied body of unknown length inside its request', async () => {
     const expected = `DELETE localhost:${boundPort(server)} body`;
-    const [response] = await once(requestHttp1('/api', { method: 'DELETE', headers: { 'transfer-encoding': 'chunked' } }).end('body'), 'response') as [IncomingMessage];
+    const response = await fetchHttp1('/api', { method: 'DELETE', headers: { 'transfer-encoding': 'chunked' } }, 'body');
     strictEqual(await text(response), expected);
 
     const session = connect(`https://localhost:${boundPort(server)}`, { rejectUnauthorized: false });

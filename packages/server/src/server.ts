@@ -671,6 +671,9 @@ export class Server {
             }
 
             response.writeHead(proxyResponse.statusCode || 502, responseHeaders);
+            // HTTP/1.1 holds the headers for the first of the body, which an event stream may be
+            // long in sending.
+            if ('flushHeaders' in response) response.flushHeaders();
 
             proxyResponse.on('error', (error) => {
               console.error('Proxy response error:', error);
