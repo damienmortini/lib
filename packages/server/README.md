@@ -136,8 +136,8 @@ request is then answered from there.
   not enumerated.
 - A specifier that cannot be resolved is left out of the map on purpose, so the
   browser's error names the real specifier. The server logs it too, with the
-  module that imports it, each time it serves that module — including one the
-  page's own import map resolves, which it does not read. A
+  module that imports it, each time it serves that module — including one only
+  the page's own import map resolves, which a module's file says nothing of. A
   computed `import()` of a package that is not installed is not logged: the
   browser throws before it asks the server for anything.
 - A specifier that resolves outside the served root — a dependency hoisted to a
@@ -148,11 +148,14 @@ request is then answered from there.
   string or a comment is rewritten, or logged, like a real one.
 - The generated map is injected first, and a document's import maps merge in
   order with the earlier map winning on a conflicting key, so a page's own
-  hand-authored `<script type="importmap">` cannot override a generated entry.
-  Prefer deleting it and relying on the generated one, or pass
-  `--no-resolve-modules` (`resolveModules: false`), which injects no map and
-  serves module bodies with their specifiers as written. (`--resolve-modules`,
-  from when this was opt-in, is still accepted and changes nothing.)
+  hand-authored `<script type="importmap">` cannot override an entry for a
+  specifier the crawl reached. It does win for the names the crawl did not reach,
+  whose `/@resolve/` fallback is then left out, key by key: mapping `@app/` leaves
+  the entry of an installed `@app/widget` in place. To map a reached package
+  elsewhere, pass `--no-resolve-modules` (`resolveModules: false`), which injects
+  no map and serves module bodies with their specifiers as written.
+  (`--resolve-modules`, from when this was opt-in, is still accepted and changes
+  nothing.)
 
 ## Injected scripts and a page's Content-Security-Policy
 
