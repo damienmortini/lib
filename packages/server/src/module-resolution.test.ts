@@ -186,6 +186,16 @@ describe('a resolver anchored somewhere other than the process working directory
     strictEqual(importMap.imports['demo-package'], '/node_modules/demo-package/index.js');
   });
 
+  // The generated map is injected first, so an entry it holds beats the page's own.
+  it('leaves to the page the names it maps itself and the crawl never reached', async () => {
+    const pageMap = '<script type="importmap">{"imports":{"demo-package":"/vendor/demo.js"}}</script>';
+    const computed = await resolver.buildImportMap(`${pageMap}<script type="module">import(name);</script>`, '/index.html', '/');
+    strictEqual(computed.importMap.imports['demo-package'], undefined);
+    strictEqual(computed.importMap.imports['demo-package/'], '/@resolve/demo-package/');
+    const reached = await resolver.buildImportMap(`${pageMap}<script type="module" src="/module.js"></script>`, '/index.html', '/');
+    strictEqual(reached.importMap.imports['demo-package'], '/node_modules/demo-package/index.js', 'the module body is rewritten to this copy, so the page loads one');
+  });
+
   // A literal `import.meta.resolve` names a module without importing it; the page
   // that reads the URL may hand it to a document with another import map (or none),
   // so the specifier is mapped and rewritten exactly like a static import.

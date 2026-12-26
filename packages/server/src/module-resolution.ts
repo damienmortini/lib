@@ -167,6 +167,21 @@ function specifierGroup(match: RegExpMatchArray): number {
   return match[2] === undefined ? 4 : 2;
 }
 const MODULE_SCRIPT_REGEX = /(<script\b[^>]*\btype\s*=\s*(?:["']module["']|module(?=[\s>]))[^>]*>)([\s\S]*?)<\/script>/gi;
+const IMPORT_MAP_SCRIPT_REGEX = /<script\b[^>]*\btype\s*=\s*(?:["']importmap["']|importmap(?=[\s>]))[^>]*>([\s\S]*?)<\/script>/gi;
+
+// The specifiers a page's own import maps give an address to. A map that does not
+// parse gives none, in the browser as here.
+function pageMappedSpecifiers(htmlContent: string): Set<string> {
+  return new Set(Array.from(htmlContent.matchAll(IMPORT_MAP_SCRIPT_REGEX)).flatMap(([, content]) => {
+    try {
+      return Object.keys((JSON.parse(content) as Partial<ImportMap>).imports ?? {});
+    }
+    catch {
+      return [];
+    }
+  }));
+}
+
 const CRAWLABLE_EXTENSIONS = new Set(['.js', '.mjs', '.ts']);
 // Shared specifier classification — the import-map crawl and the module-body
 // rewrite must agree on what counts as a bare specifier.
@@ -414,6 +429,7 @@ export class ModuleResolver {
     const dependencyPaths = new Set<string>();
     // Many modules import the same package; canonicalize each resolved URL once.
     const canonicalServedPaths = new Map<string, Promise<string>>();
+    const mappedSpecifiers = pageMappedSpecifiers(htmlContent);
 
     // Each module crawls its imports concurrently and settles once they have, so
     // total crawl time tracks the longest import chain rather than the module
@@ -451,7 +467,7 @@ export class ModuleResolver {
         // names the real specifier. A module's own are logged when it is served
         // (rewriteModuleSpecifiers); an inline script's are only ever seen here.
         if (!servedModulePath) {
-          if (importerServedPath === pageServedPath) this.logUnresolvable(specifier, importerServedPath);
+          if (importerServedPath === pageServedPath && !mappedSpecifiers.has(specifier)) this.logUnresolvable(specifier, importerServedPath);
           return;
         }
         const mappedPath = importMap.imports[specifier];
@@ -494,7 +510,8 @@ export class ModuleResolver {
     // already map point at the /@resolve/ route, which resolves them
     // server-side at import time. Intentional boundary: a module reached only
     // through /@resolve/ was never crawled, so names visible solely from its
-    // own non-hoisted node_modules are not enumerated.
+    // own non-hoisted node_modules are not enumerated. A name the page maps
+    // itself needs no fallback, and this map, injected first, would win over it.
     const pageSourceFilePath = await (pageSourcePathPromise ?? this.servedPathToSourcePath(pageServedPath, servedRoot));
     dependencyPaths.add(pageSourceFilePath);
     visitedSourceDirectories.add(toPosixPath(dirname(pageSourceFilePath)));
@@ -522,9 +539,10 @@ export class ModuleResolver {
       }));
     }));
     for (const packageName of installedPackageNames) {
-      importMap.imports[packageName] ??= `${servedRoot}@resolve/${packageName}`;
       // Subpath imports (`package/sub`) route through the resolver too.
-      importMap.imports[`${packageName}/`] ??= `${servedRoot}@resolve/${packageName}/`;
+      for (const name of [packageName, `${packageName}/`]) {
+        if (!mappedSpecifiers.has(name)) importMap.imports[name] ??= `${servedRoot}@resolve/${name}`;
+      }
     }
     for (const nodeModulesDirectory of nodeModulesDirectories) {
       dependencyPaths.add(nodeModulesDirectory);
