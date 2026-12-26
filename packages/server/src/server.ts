@@ -30,7 +30,9 @@ import {
   stripBasePrefix,
 } from './module-resolution.ts';
 
-const HOP_BY_HOP_HEADERS = new Set(['connection', 'upgrade', 'keep-alive', 'transfer-encoding']);
+// Headers about one connection rather than the message, `trailer` among them since the proxy
+// forwards no trailers. Node throws on most of them where the answer cannot carry them.
+const HOP_BY_HOP_HEADERS = new Set(['connection', 'upgrade', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'proxy-connection', 'http2-settings']);
 const WS_PROXY_SKIP_HEADERS = new Set(['connection', 'upgrade', 'sec-websocket-key', 'sec-websocket-version', 'host']);
 // Path (under the mount prefix) the injected client opens for live reload.
 const LIVE_RELOAD_PATH = '/@livereload';
@@ -598,7 +600,7 @@ export class Server {
       // Live-reload event stream (Server-Sent Events): a plain HTTP response on
       // the page's own origin, so it rides the same connection with no WebSocket
       // machinery, and EventSource reconnects on its own after a server restart.
-      if (watch && servedPath === LIVE_RELOAD_PATH) {
+      if (watch && requestMethod === 'GET' && servedPath === LIVE_RELOAD_PATH) {
         response.writeHead(constants.HTTP_STATUS_OK, {
           'content-type': 'text/event-stream',
           'cache-control': 'no-cache',
@@ -640,7 +642,8 @@ export class Server {
        */
       for (const { path: proxyPath, url } of proxyEntries) {
         if (servedPath.startsWith(proxyPath)) {
-          const targetUrl = new URL(servedPath, url);
+          // Joined rather than resolved: a path starting with `//` would name its own host.
+          const targetUrl = new URL(url.origin + servedPath);
           const isHttps = targetUrl.protocol === 'https:';
           const requester = isHttps ? httpsRequest : httpRequest;
           // Left to itself, Node sends the body of a DELETE or a GET bare when nothing gives its
@@ -677,28 +680,35 @@ export class Server {
 
             proxyResponse.on('error', (error) => {
               console.error('Proxy response error:', error);
-              response.destroy();
+              response.destroy(error);
             });
 
             proxyResponse.pipe(response);
           });
 
           proxyRequest.on('error', (error) => {
+            // The target may answer in full, then drop the rest of the upload.
+            if (response.writableEnded) return;
             console.error('Proxy request error:', error);
-            if (!response.headersSent) {
-              response.writeHead(constants.HTTP_STATUS_BAD_GATEWAY);
+            // A clean end would pass a truncated body off as a whole one.
+            if (response.headersSent) {
+              response.destroy(error);
+              return;
             }
+            response.writeHead(constants.HTTP_STATUS_BAD_GATEWAY);
             response.end();
           });
 
-          // The response, not the request: over HTTP/1.1 a request closes once its body is read,
-          // before the answer to it.
-          response.on('close', () => {
+          // Not the request, which over HTTP/1.1 closes once its body is read, before the answer
+          // to it. Over HTTP/2 the stream, as the response to a HEAD closes only once ended.
+          ('stream' in request ? request.stream : response).on('close', () => {
             proxyRequest.destroy();
           });
 
           // Stream request body directly to target (no buffering)
           request.pipe(proxyRequest);
+          // What the target left unread is still ahead of the next request on the connection.
+          proxyRequest.on('close', () => request.resume());
           return;
         }
       }
@@ -1038,7 +1048,7 @@ export class Server {
             }
             // A client gone while the file was looked up has already raised the `close` that
             // stops the read below, so the file would stay open.
-            if (response.socket?.destroyed !== false) return;
+            if (request.socket.destroyed) return;
             response.writeHead(range ? constants.HTTP_STATUS_PARTIAL_CONTENT : constants.HTTP_STATUS_OK, {
               ...responseHeaders,
               etag,
@@ -1048,12 +1058,13 @@ export class Server {
             });
             // `pipe` rather than `pipeline`: a client going away mid-file is routine, not an
             // error to raise on the stream and log. The read is stopped by hand instead.
-            const file = createReadStream(staticFilePath, range ? { start, end } : {});
+            // Bounded even for the whole file, which may have grown past the length just declared.
+            const file = createReadStream(staticFilePath, { start, end: Math.max(end, 0) });
             // The file was stat-ed a few lines up, so an error here means it changed under
             // us — logged like every other failure in this handler rather than swallowed.
             file.on('error', (readError) => {
               console.log(readError);
-              response.destroy();
+              response.destroy(readError);
             });
             response.on('close', () => file.destroy());
             file.pipe(response);
@@ -1066,7 +1077,7 @@ export class Server {
         // Headers already sent: responding again throws, and a clean end would pass a
         // truncated body off as a whole one.
         if (response.headersSent) {
-          response.destroy();
+          response.destroy(error);
           return;
         }
 
@@ -1214,7 +1225,7 @@ export class Server {
       for (const { path: proxyPath, url: targetUrl } of proxyEntries) {
         if (servedPath.startsWith(proxyPath)) {
           // Disable Nagle's algorithm on client socket for lower latency
-          socket.setNoDelay(true);
+          request.socket.setNoDelay(true);
 
           const targetSocket = netConnect({
             host: targetUrl.hostname,

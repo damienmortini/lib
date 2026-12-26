@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { text } from 'node:stream/consumers';
 import { after, before, describe, it, mock } from 'node:test';
+import { connect as connectTls } from 'node:tls';
 
 import { Server } from './server.ts';
 
@@ -620,7 +621,9 @@ describe('range requests', () => {
 
 describe('protocols', { timeout: 30_000 }, () => {
   const authorization = `Basic ${Buffer.from('user:password').toString('base64')}`;
+  const proxiedUrls: string[] = [];
   const target = createServer(async (request, response) => {
+    proxiedUrls.push(request.url ?? '');
     response.end(`${request.method} ${request.headers['x-forwarded-host']} ${await text(request)}`);
   }).on('upgrade', (_request, socket) => {
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: echo\r\n\r\n');
@@ -633,11 +636,12 @@ describe('protocols', { timeout: 30_000 }, () => {
     await once(target.listen(0, '127.0.0.1'), 'listening');
     rootPath = await mkdtemp(join(tmpdir(), 'server-protocols-'));
     await writeFile(join(rootPath, 'clip.mp4'), '0123456789');
+    const targetUrl = `http://127.0.0.1:${(target.address() as AddressInfo).port}`;
     server = new Server({
       rootPath,
       port: 0,
       auth: 'user:password',
-      proxy: { '/api': `http://127.0.0.1:${(target.address() as AddressInfo).port}` },
+      proxy: { '/api': targetUrl, '//': targetUrl, '/unreachable': 'http://127.0.0.1:1' },
     });
     await server.ready;
   });
@@ -668,6 +672,22 @@ describe('protocols', { timeout: 30_000 }, () => {
     const range = await fetchHttp1('/clip.mp4', { headers: { range: 'bytes=2-5' } });
     strictEqual(range.statusCode, 206);
     strictEqual(await text(range), '2345');
+  });
+
+  it('answers every HTTP/1.1 request sent ahead on one connection, past a body its target left unread', async () => {
+    const socket = connectTls({ host: 'localhost', port: boundPort(server), rejectUnauthorized: false });
+    const file = `GET /clip.mp4 HTTP/1.1\r\nHost: localhost\r\nAuthorization: ${authorization}\r\n`;
+    const body = 'x'.repeat(1024 * 1024);
+    socket.write(`${file}\r\nPOST /unreachable HTTP/1.1\r\nHost: localhost\r\nAuthorization: ${authorization}\r\nContent-Length: ${body.length}\r\n\r\n${body}`);
+    socket.write(`${file}\r\n${file}Connection: close\r\n\r\n`);
+    strictEqual((await text(socket)).match(/(?<=HTTP\/1\.1 )\d+/g)?.join(), '200,502,200,200');
+  });
+
+  it('proxies to its target alone, whatever host the path starts with', async () => {
+    const response = await fetchHttp1('//other-host.invalid/file');
+    strictEqual(response.statusCode, 200);
+    response.resume();
+    strictEqual(proxiedUrls.at(-1), '//other-host.invalid/file');
   });
 
   it('refuses an HTTP/1.1 request without the credentials', async () => {
