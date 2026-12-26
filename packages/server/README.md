@@ -5,7 +5,7 @@ Simple live reloading HTTP2 server for development
 ```
 npx server [--path <path>] [--root <path>] [--base <base>] [--port <port>] [--host <address>]
            [--watch <path>] [--watch-ignore <a,b>] [--proxy <path> <target>]
-           [--auth <user:pass>] [--external-certificate] [--resolve-modules]
+           [--auth <user:pass>] [--external-certificate] [--no-resolve-modules]
            [--directory-listing] [--no-live-reload] [--error-details] [--verbose] [--help]
 ```
 
@@ -59,9 +59,9 @@ linked into another repository loads `src/` instead, so its last build going sta
 Node refuses to strip types under `node_modules`, so an installed copy throws under that flag, and
 the `server` command always runs `dist/`.
 
-## Bare specifiers in the browser (`--resolve-modules`)
+## Bare specifiers in the browser
 
-With `--resolve-modules`, every served HTML page gets a generated
+Every served HTML page gets a generated
 `<script type="importmap">` injected at the top of its `<head>`, after a leading
 `<meta charset>`. **Browser code
 can import installed packages by bare name, exactly like Node** — there is no
@@ -135,7 +135,10 @@ answered from `src/`.
   names visible solely from that module's own non-hoisted `node_modules` are
   not enumerated.
 - A specifier that cannot be resolved is left out of the map on purpose, so the
-  browser's error names the real specifier. The server logs it too.
+  browser's error names the real specifier. The server logs it too, with the
+  module that imports it, when it serves that module. A computed `import()` of a
+  package that is not installed is the exception: the browser throws before it
+  asks the server for anything.
 - A specifier that resolves outside the served root — a dependency hoisted to a
   workspace's `node_modules` above a package the server was started from — has
   no served URL, so it counts as unresolvable; the log names the served root. Serve
@@ -143,7 +146,10 @@ answered from `src/`.
 - The generated map is injected first, and a document's import maps merge in
   order with the earlier map winning on a conflicting key, so a page's own
   hand-authored `<script type="importmap">` cannot override a generated entry.
-  Prefer deleting it and relying on the generated one.
+  Prefer deleting it and relying on the generated one, or pass
+  `--no-resolve-modules` (`resolveModules: false`), which injects no map and
+  serves module bodies with their specifiers as written. (`--resolve-modules`,
+  from when this was opt-in, is still accepted and changes nothing.)
 
 ## Injected scripts and a page's Content-Security-Policy
 

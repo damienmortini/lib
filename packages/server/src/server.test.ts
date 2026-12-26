@@ -233,6 +233,9 @@ describe('forwarded prefix', () => {
       '{"name":"subpath-package","type":"module","exports":{"./sub":"./dist/sub.js"}}',
     );
     await writeFile(join(fixturePath, 'module.js'), 'import { demo } from \'demo-package\';\nconsole.log(demo);');
+    await writeFile(join(fixturePath, 'unresolved.js'), 'import \'missing-from-module\';');
+    // Attributes without quotes, which HTML allows.
+    await writeFile(join(fixturePath, 'unresolved.html'), '<head></head><script type=module src=/unresolved.js></script><script type=module>import \'missing-inline\';</script>');
     await writeFile(join(fixturePath, 'index.html'), '<html><head><title>test</title></head><body></body></html>');
     await writeFile(
       join(fixturePath, 'charset.html'),
@@ -242,7 +245,7 @@ describe('forwarded prefix', () => {
       join(fixturePath, 'policy.html'),
       '<!doctype html><!-- <head> --><html class="[&>p]:block"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="script-src \'self\'"><script type="module" src="/module.js"></script></head></html>',
     );
-    server = new Server({ rootPath: fixturePath, watch: true, resolveModules: true, port: 0 });
+    server = new Server({ rootPath: fixturePath, watch: true, port: 0 });
     basedServer = new Server({ rootPath: fixturePath, watch: true, base: 'mounted', port: 0 });
     await Promise.all([server.ready, basedServer.ready]);
   });
@@ -281,6 +284,35 @@ describe('forwarded prefix', () => {
     ok(prefixed.includes('\'/mounted/app/node_modules/demo-package/index.js\''), `expected a rewritten specifier under the prefix, got: ${prefixed}`);
     const unprefixedAgain = await fetchBody(boundPort(server), '/module.js');
     strictEqual(unprefixedAgain, unprefixed, 'expected the prefixed variant to be cached separately');
+  });
+
+  it('says which bare import it could not resolve, in a module, an inline script or a computed import', async () => {
+    const log = mock.method(console, 'log', () => {});
+    try {
+      await fetchBody(boundPort(server), '/unresolved.js');
+      await fetchBody(boundPort(server), '/unresolved.html');
+      await fetchResponse(boundPort(server), '/@resolve/missing-computed');
+      const lines = log.mock.calls.map(call => String(call.arguments[0]));
+      for (const specifier of ['missing-from-module', 'missing-inline', 'missing-computed']) {
+        strictEqual(lines.filter(line => line.includes(`"${specifier}"`)).length, 1, `expected one line for ${specifier}, got: ${lines.join('\n')}`);
+      }
+    }
+    finally {
+      log.mock.restore();
+    }
+  });
+
+  it('serves pages and modules as they are on disk with resolveModules off', async () => {
+    const untouchedServer = new Server({ rootPath: fixturePath, resolveModules: false, port: 0 });
+    try {
+      await untouchedServer.ready;
+      for (const file of ['module.js', 'charset.html']) {
+        strictEqual(await fetchBody(boundPort(untouchedServer), `/${file}`), await readFile(join(fixturePath, file), 'utf8'));
+      }
+    }
+    finally {
+      await untouchedServer.close();
+    }
   });
 
   it('serves pages as UTF-8 and keeps a leading <meta charset> ahead of the import map', async () => {

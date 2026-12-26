@@ -172,6 +172,10 @@ type ServerOptions = {
   path?: string;
   watch?: boolean;
   rootPath?: string;
+  /**
+   * Resolve bare specifiers for the browser: an import map in each page, and rewritten
+   * imports in each module. On by default; `false` serves both as they are on disk.
+   */
   resolveModules?: boolean;
   watchIgnore?: Array<string | RegExp>;
   watchPaths?: Array<string>;
@@ -366,7 +370,7 @@ export class Server {
     path = '',
     watch = false,
     rootPath = '.',
-    resolveModules = false,
+    resolveModules = true,
     watchIgnore,
     watchPaths = [],
     verbose = false,
@@ -809,6 +813,7 @@ export class Server {
             : undefined;
           const servedModulePath = await moduleResolver.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot);
           if (!servedModulePath || hasHiddenSegment(stripBasePrefix(servedModulePath, servedRoot.slice(0, -1)))) {
+            moduleResolver.logUnresolvable(specifier, refererUrl?.pathname ?? servedRoot);
             stream.respond({ ':status': constants.HTTP_STATUS_NOT_FOUND });
             stream.end();
             return;

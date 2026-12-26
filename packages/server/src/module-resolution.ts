@@ -161,7 +161,7 @@ const IMPORT_STATEMENT_REGEX = new RegExp(String.raw`(?:\bimport\.meta\.resolve\
 function specifierGroup(match: RegExpMatchArray): number {
   return match[2] === undefined ? 4 : 2;
 }
-const MODULE_SCRIPT_REGEX = /(<script\b[^>]*\btype\s*=\s*["']module["'][^>]*>)([\s\S]*?)<\/script>/gi;
+const MODULE_SCRIPT_REGEX = /(<script\b[^>]*\btype\s*=\s*(?:["']module["']|module(?=[\s>]))[^>]*>)([\s\S]*?)<\/script>/gi;
 const CRAWLABLE_EXTENSIONS = new Set(['.js', '.mjs', '.ts']);
 // Shared specifier classification — the import-map crawl and the module-body
 // rewrite must agree on what counts as a bare specifier.
@@ -327,6 +327,11 @@ export class ModuleResolver {
     return servedPathPromise;
   }
 
+  // Quoted by JSON.stringify: the /@resolve/ route passes on what a request asked for.
+  logUnresolvable(specifier: string, importer: string): void {
+    console.log(`Unresolvable specifier ${JSON.stringify(specifier)} imported from ${importer} within the served root ${this.rootDirectory}`);
+  }
+
   /**
    * Rewrite the bare import specifiers in a served ES module to the canonical
    * served URLs they resolve to, so module resolution no longer depends on the
@@ -354,7 +359,10 @@ export class ModuleResolver {
         // Skip relative specifiers and full URLs (node:, data:, https:, …).
         if (RELATIVE_SPECIFIER_REGEX.test(specifier) || URL_SPECIFIER_REGEX.test(specifier)) return undefined;
         const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, canonicalServedPaths);
-        if (!servedModulePath) return undefined;
+        if (!servedModulePath) {
+          this.logUnresolvable(specifier, importerSourceFilePath);
+          return undefined;
+        }
         // Splice only the specifier span, leaving the surrounding syntax intact.
         const [start, end] = match.indices![group]!;
         return { start, end, text: servedModulePath };
@@ -429,9 +437,10 @@ export class ModuleResolver {
         }
         const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, canonicalServedPaths);
         // Leave an unresolvable specifier out of the map so the browser error
-        // names the real specifier.
+        // names the real specifier. A module's own are logged when it is served
+        // (rewriteModuleSpecifiers); an inline script's are only ever seen here.
         if (!servedModulePath) {
-          console.log(`Unresolvable specifier "${specifier}" imported from ${importerServedPath} within the served root ${this.rootDirectory}`);
+          if (importerServedPath === pageServedPath) this.logUnresolvable(specifier, importerServedPath);
           return;
         }
         const mappedPath = importMap.imports[specifier];
@@ -453,9 +462,9 @@ export class ModuleResolver {
     let pageSourcePathPromise: Promise<string> | undefined;
     for (const scriptMatch of htmlContent.matchAll(MODULE_SCRIPT_REGEX)) {
       hasModuleScripts = true;
-      const sourceAttribute = scriptMatch[1].match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+      const sourceAttribute = scriptMatch[1].match(/\bsrc\s*=\s*(?:["']([^"']+)["']|([^\s"'>]+))/i);
       if (sourceAttribute) {
-        enqueue(new URL(sourceAttribute[1], pageBaseUrl).pathname);
+        enqueue(new URL(sourceAttribute[1] ?? sourceAttribute[2], pageBaseUrl).pathname);
       }
       else if (scriptMatch[2]) {
         const inlineScriptBody = scriptMatch[2];

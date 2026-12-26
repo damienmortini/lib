@@ -14,7 +14,7 @@
     "lint:fix": "eslint . --fix",
     "clean": "git clean -fdX",
     "rewritepackagefiles": "node rewritepackagefiles.js",
-    "start": "server --resolve-modules",
+    "start": "server",
     "test": "node packages/worktree-setup/src/cli.ts --check && syncpack lint && eslint packages hooks && node --test hooks/*.test.ts && pnpm run typecheck && pnpm -r run test",
     "typecheck": "for project in packages/*/tsconfig.json; do tsc --noEmit --incremental false --project \"$project\" || exit 1; done",
     "update": "pnpm i",
