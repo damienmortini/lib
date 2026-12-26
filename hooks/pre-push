@@ -37,7 +37,11 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
   first=$(printf '%s' "$first" | tail -n 1)
   [ -n "$first" ] || continue
 
-  "$check" "$repository" --commits "$first~..$local_sha" || status=1
+  # The history's first commit has no parent to start from: all of it is being published.
+  range=$local_sha
+  git rev-parse --quiet --verify "$first^" >/dev/null && range="$first~..$local_sha"
+
+  "$check" "$repository" --commits "$range" || status=1
 done
 
 exit "$status"

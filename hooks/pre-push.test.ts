@@ -45,10 +45,11 @@ test('checks the commits a rebased branch adds, and not those main already publi
 
     commit('leak');
     assert.throws(() => git('push', '--quiet', 'origin', 'change'));
+    assert.throws(() => git('push', '--quiet', path.join(directory, 'remote'), 'change:new'), 'a new branch there, its whole history to check');
 
     // Still refused below a commit dated before it, which listing by date puts last.
     git('switch', '--quiet', '--create', 'topic');
-    execFileSync('git', ['-C', work, '-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit', '--quiet', '--allow-empty', '--no-verify', '--message', 'older'], { env: { ...process.env, GIT_COMMITTER_DATE: '2001-01-01T00:00:00Z' } });
+    execFileSync('git', ['-C', work, '-c', 'user.name=x', '-c', 'user.email=x@example.com', '-c', 'commit.gpgSign=false', 'commit', '--quiet', '--allow-empty', '--no-verify', '--message', 'older'], { env: { ...process.env, GIT_COMMITTER_DATE: '2001-01-01T00:00:00Z' } });
     git('switch', '--quiet', 'change');
     git('merge', '--quiet', '--no-ff', '--no-verify', '--message', 'merge', 'topic');
     assert.throws(() => git('push', '--quiet', 'origin', 'change'));
