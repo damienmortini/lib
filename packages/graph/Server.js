@@ -10,6 +10,9 @@ export default class GraphServer {
     const webSocketServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 
     webSocketServer.on('connection', function connection(webSocket) {
+      // Unheard, a client's malformed frame would end the process.
+      webSocket.on('error', console.error);
+
       webSocket.on('message', function message(data) {
         console.log('received: %s', data);
       });

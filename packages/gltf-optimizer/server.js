@@ -4,14 +4,17 @@ import { json } from 'node:stream/consumers';
 
 import { Server } from '@damienmortini/server';
 import { NodeIO } from '@gltf-transform/core';
-import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
-import { dedup, quantize, weld } from '@gltf-transform/functions';
+import { ALL_EXTENSIONS, EXTMeshoptCompression, KHRDracoMeshCompression } from '@gltf-transform/extensions';
+import { dedup, quantize, unpartition, weld } from '@gltf-transform/functions';
 
 // `quantize` relies on an extension the file must declare, and only registered ones are written.
-const io = new NodeIO().registerExtensions(ALL_EXTENSIONS);
+// The two compressions need a codec: unregistered, a file's uncompressed fallback is read instead.
+const io = new NodeIO().registerExtensions(
+  ALL_EXTENSIONS.filter(extension => extension !== EXTMeshoptCompression && extension !== KHRDracoMeshCompression),
+);
 
 /**
- * Answers a posted glTF JSON, its buffers embedded, with the optimized GLB. The secure server
+ * Answers a posted glTF JSON, its buffers and images embedded, with the optimized GLB. The secure server
  * refuses every POST it does not proxy, so the optimizer listens on a port of its own behind it.
  */
 const optimizerServer = createServer(async (request, response) => {
@@ -30,6 +33,8 @@ const optimizerServer = createServer(async (request, response) => {
       weld(),
       quantize(),
       dedup(),
+      // A GLB holds a single buffer.
+      unpartition(),
     );
 
     const glb = await io.writeBinary(document);
