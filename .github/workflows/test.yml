@@ -1,6 +1,6 @@
 # `npm test` is this repository's gate: `syncpack lint` over every package.json, eslint
 # over `packages` and `hooks`, the hooks' tests, a typecheck of every package tsconfig,
-# and each package's own suite.
+# a build of every package, and each package's own suite.
 # Nothing ran it on a pull request before this job, so a lint or type error was caught
 # only by whoever next ran the gate on their own machine — the accumulation path that
 # once left 532 eslint errors to clear in one go.
@@ -37,12 +37,5 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
-
-      # Before the build: after it, an import that still resolves to `dist` would pass too.
-      - run: pnpm run typecheck
-
-      # Before the gate, not part of it: the typecheck reads a sibling workspace package's
-      # source, but a suite importing one at runtime still loads its `dist/index.js`.
-      - run: pnpm run build
 
       - run: npm test
