@@ -28,6 +28,9 @@ browsable listing for a directory that has no `index.html`, which otherwise
 served root. A path with any segment starting with `.` — `.env`, `.git/`,
 `.npmrc` — 404s like a missing file and is left out of listings, except
 `.well-known` and the `node_modules/.pnpm/` store pnpm resolves packages into.
+A segment shaped like a Windows short name (`ABCDEF~1.TXT`: a few characters, `~` and
+a number, at most eight before the extension) 404s too, on every platform: request the
+file by its full name.
 Live reload is on by default; `--no-live-reload` turns it off, and
 with it all file watching (`--watch` is then ignored), so served pages hold no
 open connection and a one-shot headless load (`chrome --headless --dump-dom`)

@@ -48,17 +48,23 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"]/g, character => HTML_ESCAPES[character]);
 }
 
+// The name Windows generates beside a long one, `ABCDEF~1.TXT`: at most eight characters
+// before the extension. A trailing dot, space or `:stream` still names the same file there.
+const WINDOWS_SHORT_NAME_REGEX = /^(?![^. :]{9})[^. :]{1,6}~\d+(?:[. :]|$)/;
+
 /**
  * A dot segment — `.env`, `.git/`, `.npmrc` — is not served: a served root is usually a
  * checkout, and those hold credentials and repository internals. `.well-known` is public by
  * convention, and `node_modules/.pnpm/` is the store pnpm's default layout resolves bare
- * imports into. A backslash splits too, as it does on Windows.
+ * imports into. A backslash splits too, as it does on Windows. A Windows short name is not
+ * served on any platform, which may have mounted a Windows drive: a path gives names in full.
  */
 function hasHiddenSegment(path: string): boolean {
   const segments = path.split(/[/\\]/);
-  return segments.some((segment, index) => segment.startsWith('.')
-    && segment !== '.well-known'
-    && !(segment === '.pnpm' && segments[index - 1] === 'node_modules'));
+  return segments.some((segment, index) => WINDOWS_SHORT_NAME_REGEX.test(segment)
+    || (segment.startsWith('.')
+      && segment !== '.well-known'
+      && !(segment === '.pnpm' && segments[index - 1] === 'node_modules')));
 }
 
 /**
@@ -753,7 +759,8 @@ export class Server {
             ? pathToFileURL(await moduleResolver.servedPathToSourcePath(refererUrl.pathname, servedRoot))
             : undefined;
           const servedModulePath = await moduleResolver.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot);
-          if (!servedModulePath || hasHiddenSegment(stripBasePrefix(servedModulePath, servedRoot.slice(0, -1)))) {
+          // A URL path, so it is decoded to the names on disk the rule reads.
+          if (!servedModulePath || hasHiddenSegment(decodeURIComponent(stripBasePrefix(servedModulePath, servedRoot.slice(0, -1))))) {
             moduleResolver.logUnresolvable(specifier, refererUrl?.pathname ?? servedRoot);
             response.writeHead(constants.HTTP_STATUS_NOT_FOUND);
             response.end();
