@@ -582,13 +582,16 @@ export class Server {
     });
 
     // What every request goes through first, whichever event it arrives by.
-    function readRequest({ url, headers }: { url?: string; headers: IncomingHttpHeaders }): { basePrefix: string; servedPath: string; authorized: boolean } {
+    function readRequest({ url, headers: { 'x-forwarded-prefix': announcedPrefix, ...headers } }: { url?: string; headers: IncomingHttpHeaders }): { headers: IncomingHttpHeaders; basePrefix: string; servedPath: string; authorized: boolean } {
+      // What precedes a served path in the browser's address: what the reverse
+      // proxy in front announced having removed, then the configured base.
+      // Everything the response embeds (import map, live-reload path, rewritten
+      // specifiers) derives from it.
+      const basePrefix = `${normalizeBasePrefix(announcedPrefix) ?? ''}${configuredBasePrefix}`;
       return {
-        // What precedes a served path in the browser's address: what the reverse
-        // proxy in front announced having removed, then the configured base.
-        // Everything the response embeds (import map, live-reload path, rewritten
-        // specifiers) derives from it.
-        basePrefix: `${normalizeBasePrefix(headers['x-forwarded-prefix']) ?? ''}${configuredBasePrefix}`,
+        // A `proxy` target gets the path without the base too, so it is told of both.
+        headers: basePrefix ? { ...headers, 'x-forwarded-prefix': basePrefix } : headers,
+        basePrefix,
         // Only the configured base (e.g. `/app`) is still in the path. Strip it so
         // file serving and proxy matching work off the origin root. `/app` and
         // `/app/` both collapse to `/` → the directory index.
@@ -600,10 +603,10 @@ export class Server {
     // `request` rather than `stream`, which HTTP/1.1 never raises: a client speaking it
     // would be accepted and then left without an answer.
     this.http2SecureServer.on('request', async (request: IncomingMessage | Http2ServerRequest, response: Response) => {
-      const { headers, method: requestMethod } = request;
+      const { method: requestMethod } = request;
+      const { headers, basePrefix, servedPath, authorized } = readRequest(request);
       const requestRange = headers['range'];
       const fetchDest = headers['sec-fetch-dest'];
-      const { basePrefix, servedPath, authorized } = readRequest(request);
       const servedRoot = basePrefix ? `${basePrefix}/` : '/';
 
       if (!authorized) {
@@ -1131,8 +1134,8 @@ export class Server {
         return;
       }
 
-      const { headers, stream } = request;
-      const { servedPath, authorized } = readRequest(request);
+      const { stream } = request;
+      const { headers, servedPath, authorized } = readRequest(request);
 
       if (!authorized) {
         response.writeHead(401, { 'www-authenticate': 'Basic realm="Dev Server"' });
@@ -1242,7 +1245,7 @@ export class Server {
       // Before any answer: a client that resets the connection would otherwise end the process.
       socket.on('error', () => socket.destroy());
 
-      const { servedPath, authorized } = readRequest(request);
+      const { headers, servedPath, authorized } = readRequest(request);
 
       if (!authorized) {
         socket.end('HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm="Dev Server"\r\n\r\n');
@@ -1271,7 +1274,7 @@ export class Server {
           targetSocket.on('connect', () => {
             // Forward the original upgrade request with all headers to target
             let headerString = `GET ${servedPath} HTTP/1.1\r\n`;
-            for (const [key, value] of Object.entries(request.headers)) {
+            for (const [key, value] of Object.entries(headers)) {
               if (key === 'host') {
                 headerString += `Host: ${targetUrl.host}\r\n`;
               }

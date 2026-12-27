@@ -669,10 +669,13 @@ describe('range requests', () => {
 describe('protocols', { timeout: 30_000 }, () => {
   const authorization = `Basic ${Buffer.from('user:password').toString('base64')}`;
   const proxiedUrls: string[] = [];
+  const announcedPrefixes: unknown[] = [];
   const target = createServer(async (request, response) => {
     proxiedUrls.push(request.url ?? '');
+    announcedPrefixes.push(request.headers['x-forwarded-prefix']);
     response.end(`${request.method} ${request.headers['x-forwarded-host']} ${await text(request)}`);
-  }).on('upgrade', (_request, socket) => {
+  }).on('upgrade', (request, socket) => {
+    announcedPrefixes.push(request.headers['x-forwarded-prefix']);
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: echo\r\n\r\n');
     socket.pipe(socket);
   });
@@ -807,6 +810,34 @@ describe('protocols', { timeout: 30_000 }, () => {
     socket.write('frame');
     strictEqual(String((await once(socket, 'data'))[0]), 'frame');
     socket.destroy();
+  });
+
+  it('announces to a proxy target all that was removed from the path, its own base included', async () => {
+    const proxy = { '/api': `http://127.0.0.1:${(target.address() as AddressInfo).port}` };
+    const basedServer = new Server({ rootPath, port: 0, base: 'mounted', proxy });
+    await basedServer.ready;
+    const port = boundPort(basedServer);
+    try {
+      for (const [announced, expected] of [['/app', '/app/mounted'], ['../malformed', '/mounted']]) {
+        const headers = { 'x-forwarded-prefix': announced };
+        announcedPrefixes.length = 0;
+        await fetchBody(port, '/mounted/api', headers);
+        const upgrade = httpsRequest({ host: 'localhost', port, path: '/mounted/api', headers: { ...headers, connection: 'Upgrade', upgrade: 'websocket' }, rejectUnauthorized: false }).end();
+        (await once(upgrade, 'upgrade'))[1].destroy();
+        const session = connect(`https://localhost:${port}`, { rejectUnauthorized: false });
+        await once(session, 'remoteSettings');
+        const stream = session.request({ ':method': 'CONNECT', ':protocol': 'websocket', ':path': '/mounted/api', ...headers });
+        await once(stream, 'response');
+        stream.destroy();
+        session.close();
+        strictEqual(announcedPrefixes.join(), [expected, expected, expected].join());
+      }
+    }
+    finally {
+      await basedServer.close();
+    }
+    await fetchHttp1('/api', { headers: { 'x-forwarded-prefix': '../malformed' } });
+    strictEqual(announcedPrefixes.at(-1), undefined);
   });
 
   it('proxies a WebSocket opened over HTTP/2, only with the credentials', async () => {
