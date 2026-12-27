@@ -21,9 +21,6 @@ importers:
       '@damienmortini/typescript-config':
         specifier: workspace:^
         version: link:packages/typescript-config
-      '@damienmortini/worktree-setup':
-        specifier: workspace:*
-        version: link:packages/worktree-setup
       '@typescript/native':
         specifier: npm:typescript@7.0.2
         version: typescript@7.0.2
@@ -512,8 +509,6 @@ importers:
       '@damienmortini/math':
         specifier: workspace:*
         version: link:../math
-
-  packages/worktree-setup: {}
 
 packages:
 

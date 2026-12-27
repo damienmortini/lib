@@ -13,10 +13,10 @@
 # `git commit --no-verify` goes past all of it.
 #
 # The linter and the config it loads both come from the checkout the working tree belongs
-# to, never from the tree being committed: a linked worktree carries a checkout of the
-# repository but none of its node_modules, and a commit made there would otherwise go
-# unchecked. Silent when that checkout has no eslint installed, so a fresh clone that has
-# not installed yet can still commit.
+# to, never from the tree being committed: a linked worktree has no node_modules until it
+# is set up, and a commit made there before that would otherwise go unchecked. Silent when
+# that checkout has no eslint installed, so a fresh clone that has not installed yet can
+# still commit.
 
 root=$(dirname "$(git rev-parse --git-common-dir)")
 eslint="$root/node_modules/.bin/eslint"
