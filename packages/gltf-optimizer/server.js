@@ -14,8 +14,9 @@ const io = new NodeIO().registerExtensions(
 );
 
 /**
- * Answers a posted glTF JSON, its buffers and images embedded, with the optimized GLB. The secure server
- * refuses every POST it does not proxy, so the optimizer listens on a port of its own behind it.
+ * Answers a posted glTF JSON, its buffers and images embedded, with the optimized GLB. The secure
+ * server refuses every POST it does not proxy, so the optimizer listens on a port of its own
+ * behind it.
  */
 const optimizerServer = createServer(async (request, response) => {
   if (request.method !== 'POST') {
@@ -28,6 +29,9 @@ const optimizerServer = createServer(async (request, response) => {
       json: await json(request),
       resources: {},
     });
+    if (document.getRoot().listTextures().some(texture => !texture.getImage())) {
+      throw new Error('Every image must be embedded: one left out would make the GLB unreadable.');
+    }
 
     await document.transform(
       weld(),
