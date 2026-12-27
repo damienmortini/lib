@@ -1,16 +1,27 @@
 import { Server } from '@damienmortini/server';
 import { WebSocketServer } from 'ws';
 
+/**
+ * Accepts the graph's WebSockets on `wss://localhost:3060`. The secure server refuses every
+ * upgrade it does not proxy, so the WebSocket server listens on a port of its own behind it.
+ */
 export default class GraphServer {
   constructor() {
-    const wss = new WebSocketServer({ server: new Server({ port: 3060 }).http2SecureServer });
+    const webSocketServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 
-    wss.on('connection', function connection(ws) {
-      ws.on('message', function message(data) {
+    webSocketServer.on('connection', function connection(webSocket) {
+      webSocket.on('message', function message(data) {
         console.log('received: %s', data);
       });
 
-      ws.send('something');
+      webSocket.send('something');
+    });
+
+    webSocketServer.on('listening', () => {
+      new Server({
+        port: 3060,
+        proxy: { '/': `http://127.0.0.1:${webSocketServer.address().port}` },
+      });
     });
   }
 }

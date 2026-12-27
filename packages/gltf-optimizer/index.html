@@ -33,10 +33,10 @@
     const gltf = await fetch('cube.gltf')
       .then((response) => response.json())
 
-    const response = await fetch(location.origin, {
+    const response = await fetch('/optimize', {
       method: 'post',
       body: JSON.stringify(gltf),
-      headers: { 'Content-Type': 'model/gltf-binary' },
+      headers: { 'Content-Type': 'model/gltf+json' },
     })
     console.log(response)
     const data = await response.arrayBuffer()
