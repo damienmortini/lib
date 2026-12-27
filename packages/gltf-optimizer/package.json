@@ -1,6 +1,6 @@
 {
   "name": "@damienmortini/gltf-optimizer",
-  "version": "0.0.25",
+  "version": "0.0.26",
   "homepage": "https://github.com/damienmortini/lib/tree/main/packages/gltf-optimizer",
   "bugs": "https://github.com/damienmortini/lib/issues",
   "repository": {
@@ -25,7 +25,10 @@
     "fbx2gltf": "^0.9.7-p1"
   },
   "devDependencies": {
-    "@damienmortini/server": "workspace:*"
+    "@damienmortini/server": "workspace:*",
+    "@gltf-transform/core": "^4.4.2",
+    "@gltf-transform/extensions": "^4.4.2",
+    "@gltf-transform/functions": "^4.4.2"
   },
   "publishConfig": {
     "access": "public"

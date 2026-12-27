@@ -1,39 +1,59 @@
-import { NodeIO } from '@gltf-transform/core';
-import { dedup, quantize, weld } from '@gltf-transform/functions';
-import { Buffer } from 'buffer';
-import http2 from 'http2';
-
-const io = new NodeIO();
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { json } from 'node:stream/consumers';
 
 import { Server } from '@damienmortini/server';
-const server = new Server({
-  watch: true,
-});
+import { NodeIO } from '@gltf-transform/core';
+import { ALL_EXTENSIONS, EXTMeshoptCompression, KHRDracoMeshCompression } from '@gltf-transform/extensions';
+import { dedup, quantize, unpartition, weld } from '@gltf-transform/functions';
 
-server.http2SecureServer.on('stream', (stream, headers) => {
-  if (headers[http2.constants.HTTP2_HEADER_METHOD] !== http2.constants.HTTP2_METHOD_POST) return;
-  const buffers = [];
-  stream.on('data', (chunk) => {
-    buffers.push(chunk);
-  });
-  stream.on('end', async () => {
-    const glb = Buffer.concat(buffers);
-    // io.readBinary(glb)
-    const document = io.readJSON({
-      json: JSON.parse(glb.toString()),
+// `quantize` relies on an extension the file must declare, and only registered ones are written.
+// The two compressions need a codec: unregistered, a file's uncompressed fallback is read instead.
+const io = new NodeIO().registerExtensions(
+  ALL_EXTENSIONS.filter(extension => extension !== EXTMeshoptCompression && extension !== KHRDracoMeshCompression),
+);
+
+/**
+ * Answers a posted glTF JSON, its buffers and images embedded, with the optimized GLB. The secure
+ * server refuses every POST it does not proxy, so the optimizer listens on a port of its own
+ * behind it.
+ */
+const optimizerServer = createServer(async (request, response) => {
+  if (request.method !== 'POST') {
+    response.writeHead(405, { allow: 'POST' }).end();
+    return;
+  }
+
+  try {
+    const document = await io.readJSON({
+      json: await json(request),
       resources: {},
     });
+    if (document.getRoot().listTextures().some(texture => !texture.getImage())) {
+      throw new Error('Every image must be embedded: one left out would make the GLB unreadable.');
+    }
 
     await document.transform(
       weld(),
       quantize(),
       dedup(),
+      // A GLB holds a single buffer.
+      unpartition(),
     );
 
-    // io.write('output.glb', document)
-    stream.respond({ ':status': 200 });
-    console.log(io.writeBinary(document));
-    stream.end(Buffer.from(io.writeBinary(document)));
-    // stream.end('yo')
-  });
+    const glb = await io.writeBinary(document);
+    response.writeHead(200, { 'content-type': 'model/gltf-binary' }).end(glb);
+  }
+  catch (error) {
+    console.error(error);
+    response.writeHead(500).end();
+  }
 });
+
+optimizerServer.listen(0, '127.0.0.1');
+await once(optimizerServer, 'listening');
+
+await new Server({
+  watch: true,
+  proxy: { '/optimize': `http://127.0.0.1:${optimizerServer.address().port}` },
+}).ready;
