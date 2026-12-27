@@ -11,12 +11,14 @@ node --run worktree:setup
 That is a frozen `pnpm install`: the worktree gets an install of its own, made from the
 branch's lockfile, so a dependency the branch adds is there too. It takes seconds, since the
 packages come from pnpm's shared store. Everything this workspace links is inside the
-repository, so nothing is written outside the worktree.
+repository, so no other checkout's files are touched; the install only sets the repository's
+git hooks path again.
 
 `node --run test` then needs no other step. It typechecks before it builds: the root
 `tsconfig.json` maps a package's direct workspace dependencies to their `src`, and a build
 made first could hide an import that still resolves to `dist`. It builds before the packages'
-suites, because at runtime some packages resolve to `dist`. To run one package's suite alone,
+suites, because at runtime some packages resolve to `dist`, so it updates the `dist` of the
+checkout it runs in. To run one package's suite alone,
 run `pnpm run build` first when it imports one of those, and again after changing one.
 
 `pnpm-workspace.yaml` sets `verifyDepsBeforeRun: false`, so `pnpm run` never installs by
