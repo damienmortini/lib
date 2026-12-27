@@ -211,12 +211,17 @@ type ServerOptions = {
    * Mount the server under a URL sub-path (e.g. `app` → served at `/app/`).
    * Incoming paths are stripped of the prefix before file lookup and proxy
    * matching, so `proxy` keys must be written WITHOUT the base (use `/api`, not
-   * `/app/api`). Defaults to root. A reverse proxy can instead announce the
-   * prefix per request with the `X-Forwarded-Prefix` header, which overrides
-   * this option for that request — so the same server works unprefixed on
-   * localhost and prefixed behind the proxy at the same time. The header is
-   * honored from any connection, so a proxy exposed to untrusted networks must
-   * strip client-supplied values before forwarding.
+   * `/app/api`). Defaults to root.
+   *
+   * A reverse proxy that removes a prefix of its own before forwarding announces
+   * it per request with the `X-Forwarded-Prefix` header. The path is then taken
+   * as it arrives, and the header only goes in front of the addresses written into
+   * the response (and of this option, when both are set) — so the same server
+   * works unprefixed on localhost and prefixed behind the proxy at the same time.
+   * A proxy that forwards its prefix without removing it needs this option
+   * instead, and must not send the header. The header is honored from any
+   * connection, so a proxy exposed to untrusted networks must strip
+   * client-supplied values before forwarding.
    */
   base?: string;
   /**
@@ -475,7 +480,10 @@ export class Server {
     }
 
     async function getImportMap(htmlContent: string, pageServedPath: string, pageFilePath: string, servedRoot: string): Promise<ImportMap> {
-      const cached = importMapCache.get(pageServedPath);
+      // The address alone does not say which part of it is the prefix: `/app/page.html`
+      // is `/page.html` behind a proxy at `/app`, or a file in `app/` without one.
+      const cacheKey = `${servedRoot}\0${pageServedPath}`;
+      const cached = importMapCache.get(cacheKey);
       if (cached) {
         const versionChecks = await Promise.all(
           [...cached.dependencyVersions].map(async ([dependencyPath, version]) => await fileVersion(dependencyPath) === version),
@@ -483,8 +491,8 @@ export class Server {
         if (versionChecks.every(Boolean)) {
           // Re-insertion keeps insertion order tracking recency, like the
           // response cache.
-          importMapCache.delete(pageServedPath);
-          importMapCache.set(pageServedPath, cached);
+          importMapCache.delete(cacheKey);
+          importMapCache.set(cacheKey, cached);
           return cached.importMap;
         }
       }
@@ -495,7 +503,7 @@ export class Server {
         [...new Set([pageFilePath, ...dependencyPaths])].map(async (dependencyPath): Promise<[string, number]> =>
           [dependencyPath, await fileVersion(dependencyPath)]),
       ));
-      importMapCache.set(pageServedPath, { importMap, dependencyVersions });
+      importMapCache.set(cacheKey, { importMap, dependencyVersions });
       // Same cap as the response cache: the key embeds the per-request prefix,
       // so unique header values must not grow the cache without bound.
       if (importMapCache.size > CACHE_MAX_ENTRIES) {
@@ -575,16 +583,16 @@ export class Server {
 
     // What every request goes through first, whichever event it arrives by.
     function readRequest({ url, headers }: { url?: string; headers: IncomingHttpHeaders }): { basePrefix: string; servedPath: string; authorized: boolean } {
-      // The effective mount prefix for THIS request: what the reverse proxy in
-      // front announced, or the configured base. Everything the response embeds
-      // (import map, live-reload path, rewritten specifiers) derives from it.
-      const basePrefix = normalizeBasePrefix(headers['x-forwarded-prefix']) ?? configuredBasePrefix;
       return {
-        basePrefix,
-        // Strip the mount prefix (e.g. `/app`) so file serving and proxy matching
-        // work off the origin root. `/app` and `/app/` both collapse to `/` → the
-        // directory index.
-        servedPath: stripBasePrefix(url ?? '/', basePrefix),
+        // What precedes a served path in the browser's address: what the reverse
+        // proxy in front announced having removed, then the configured base.
+        // Everything the response embeds (import map, live-reload path, rewritten
+        // specifiers) derives from it.
+        basePrefix: `${normalizeBasePrefix(headers['x-forwarded-prefix']) ?? ''}${configuredBasePrefix}`,
+        // Only the configured base (e.g. `/app`) is still in the path. Strip it so
+        // file serving and proxy matching work off the origin root. `/app` and
+        // `/app/` both collapse to `/` → the directory index.
+        servedPath: stripBasePrefix(url ?? '/', configuredBasePrefix),
         authorized: !expectedAuthHeader || checkBasicAuth(headers['authorization'], expectedAuthHeader),
       };
     }
