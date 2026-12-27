@@ -2,40 +2,25 @@
 
 ## Setting up a worktree
 
-A fresh worktree has to be linked against this checkout's installed dependencies, by
-[`@damienmortini/worktree-setup`](packages/worktree-setup) — its README covers what it does
-and what an adopting repository declares:
+A fresh worktree has no `node_modules`. From inside it:
 
 ```sh
-# from inside the fresh worktree, which has no node_modules to run anything through yet
-node packages/worktree-setup/src/cli.ts .
+node --run worktree:setup
 ```
 
-That is what the `worktree:setup` script is — the same entry point every adopter declares,
-pointed at this repository's own source rather than at the installed bin. This repository owns
-the package, so the installed copy is the primary checkout's, and a change to it could never
-be tested from a worktree of this repository. `src/cli.ts` imports nothing but `node:` builtins
-and its own module, so running it by path needs nothing installed anywhere — which is also why
-it is run from the worktree here, not from the primary as everywhere else.
+That is a frozen `pnpm install`: the worktree gets an install of its own, made from the
+branch's lockfile, so a dependency the branch adds is there too. It takes seconds, since the
+packages come from pnpm's shared store. Everything this workspace links is inside the
+repository, so nothing is written outside the worktree.
 
-The link tree is where the setup stops. `pnpm run typecheck` needs no build: the root
-`tsconfig.json` maps a package's direct workspace dependencies to their `src`. At runtime some
-packages here still resolve to `dist`, so a suite that imports one of those needs
-`pnpm run build` in the worktree on top; a change staying inside one package, whose own tests
-run its `src`, does not.
+`node --run test` then needs no other step. It typechecks before it builds: the root
+`tsconfig.json` maps a package's direct workspace dependencies to their `src`, and a build
+made first could hide an import that still resolves to `dist`. It builds before the packages'
+suites, because at runtime some packages resolve to `dist`. To run one package's suite alone,
+run `pnpm run build` first when it imports one of those, and again after changing one.
 
-`pnpm-workspace.yaml` sets `verifyDepsBeforeRun: false`, which the setup refuses to run
-without: the mirror looks uninstalled to pnpm, so the default would install before the first
-`pnpm run` or `pnpm exec` in a worktree and write through the links into this checkout's
-packages. Never run `pnpm install` in a worktree either, for the same reason. If one ran
-anyway, `pnpm install --frozen-lockfile` in this checkout puts back what it moved out:
-`optimisticRepeatInstall: false` is set so that a repeat install restores the package
-directories that are missing instead of stopping at its own record of the last install.
-
-No `resolvedLinkDirectories`: this repository has no `submodules/` at all — it is the one the
-others link *to*. `requiredPackages` names the two configs every gate resolves through
-(`@damienmortini/eslint-config` and `@damienmortini/typescript-config`), so a worktree that
-cannot resolve them fails setup instead of failing `lint` later with a foreign error.
+`pnpm-workspace.yaml` sets `verifyDepsBeforeRun: false`, so `pnpm run` never installs by
+itself: after changing a dependency, or pulling such a change, run `pnpm install`.
 
 ## TypeScript
 

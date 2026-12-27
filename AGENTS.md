@@ -25,15 +25,10 @@ the maintainer only opens links.
    git fetch origin
    git worktree add --detach ../lib-release origin/HEAD
    cd ../lib-release
-   node packages/worktree-setup/src/cli.ts .
-   # The worktree builds with the primary checkout's install: it must match main.
-   cmp pnpm-lock.yaml "$(git worktree list --porcelain | awk 'NR==1{print $2}')/node_modules/.pnpm/lock.yaml"
+   node --run worktree:setup
    pnpm run build
    git status --short   # must print nothing: the tarballs are what main holds
    ```
-
-   When `cmp` reports a difference, run `pnpm install --frozen-lockfile` in the primary
-   checkout first — never in the worktree, whose `node_modules` writes through to it.
 
 2. List what will ship, and show the maintainer:
 

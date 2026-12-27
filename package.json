@@ -15,11 +15,11 @@
     "clean": "git clean -fdX",
     "rewritepackagefiles": "node rewritepackagefiles.js",
     "start": "server",
-    "test": "node packages/worktree-setup/src/cli.ts --check && syncpack lint && eslint packages hooks && node --test hooks/*.test.ts && pnpm run typecheck && pnpm -r run test",
+    "test": "syncpack lint && eslint packages hooks && node --test hooks/*.test.ts && pnpm run typecheck && pnpm run build && pnpm -r run test",
     "typecheck": "for project in packages/*/tsconfig.json; do tsc --noEmit --incremental false --project \"$project\" || exit 1; done",
     "update": "pnpm i",
     "upgrade": "syncpack update && syncpack fix && pnpm i",
-    "worktree:setup": "node packages/worktree-setup/src/cli.ts"
+    "worktree:setup": "pnpm install --frozen-lockfile"
   },
   "dependencies": {
     "es-module-shims": "^2.8.4"
@@ -28,7 +28,6 @@
     "@damienmortini/eslint-config": "workspace:*",
     "@damienmortini/server": "workspace:^",
     "@damienmortini/typescript-config": "workspace:^",
-    "@damienmortini/worktree-setup": "workspace:*",
     "@typescript/native": "npm:typescript@7.0.2",
     "eslint": "10.17.0",
     "fast-glob": "^3.3.3",
@@ -36,11 +35,5 @@
     "sort-package-json": "4.0.0",
     "syncpack": "15.3.3",
     "typescript": "npm:@typescript/typescript6@6.0.2"
-  },
-  "worktreeSetup": {
-    "requiredPackages": [
-      "@damienmortini/eslint-config",
-      "@damienmortini/typescript-config"
-    ]
   }
 }
