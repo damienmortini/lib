@@ -243,6 +243,12 @@ describe('forwarded prefix', () => {
       '{"name":"subpath-package","type":"module","exports":{"./sub":"./dist/sub.js"}}',
     );
     await writeFile(join(fixturePath, 'module.js'), 'import { demo } from \'demo-package\';\nconsole.log(demo);');
+    // A folder named like a prefix a proxy announces.
+    await mkdir(join(fixturePath, '3000'));
+    await writeFile(join(fixturePath, '3000', 'module.js'), 'import { demo } from \'demo-package\';\nconsole.log(demo, \'in the folder\');');
+    for (const page of ['page.html', '3000/page.html']) {
+      await writeFile(join(fixturePath, page), '<html><head></head><script type="module">import \'demo-package\';</script></html>');
+    }
     await writeFile(join(fixturePath, 'unresolved.js'), 'import \'missing-from-module\'; import \'demo-package/missing-subpath\';');
     await mkdir(join(fixturePath, 'node_modules', 'broken-package'), { recursive: true });
     await writeFile(join(fixturePath, 'node_modules', 'broken-package', 'package.json'), '{"name":');
@@ -272,10 +278,32 @@ describe('forwarded prefix', () => {
     await rm(fixturePath, { recursive: true, force: true });
   });
 
-  it('strips the announced prefix from the request path and emits it in the live-reload path', async () => {
-    const body = await fetchBody(boundPort(server), '/mounted/app/index.html', { 'x-forwarded-prefix': '/mounted/app' });
+  it('emits the announced prefix in the live-reload path', async () => {
+    const body = await fetchBody(boundPort(server), '/index.html', { 'x-forwarded-prefix': '/mounted/app' });
     ok(body.includes('<title>test</title>'), 'expected the page behind the prefix to be served');
     ok(body.includes('new EventSource("/mounted/app/@livereload")'), 'expected the live-reload path under the prefix');
+  });
+
+  it('takes the path as it arrives, in a folder named like the announced prefix too', async () => {
+    const inFolder = await fetchBody(boundPort(server), '/3000/module.js', { 'x-forwarded-prefix': '/3000' });
+    ok(inFolder.includes('in the folder'), `expected 3000/module.js, got: ${inFolder}`);
+    ok(inFolder.includes('\'/3000/node_modules/demo-package/index.js\''), `expected a rewritten specifier under the prefix, got: ${inFolder}`);
+    const atRoot = await fetchBody(boundPort(server), '/module.js', { 'x-forwarded-prefix': '/3000' });
+    ok(!atRoot.includes('in the folder'), `expected the root's module.js, got: ${atRoot}`);
+  });
+
+  it('keeps apart the import maps of two pages that share an address, one direct and one behind a prefix', async () => {
+    const direct = await fetchBody(boundPort(server), '/3000/page.html');
+    ok(direct.includes('"/node_modules/demo-package/index.js"'), `expected an unprefixed import map, got: ${direct}`);
+    const prefixed = await fetchBody(boundPort(server), '/page.html', { 'x-forwarded-prefix': '/3000' });
+    ok(prefixed.includes('"/3000/node_modules/demo-package/index.js"'), `expected an import map under the prefix, got: ${prefixed}`);
+  });
+
+  it('puts the announced prefix in front of the configured base, and strips only the base', async () => {
+    const page = await fetchBody(boundPort(basedServer), '/mounted/index.html', { 'x-forwarded-prefix': '/app' });
+    ok(page.includes('new EventSource("/app/mounted/@livereload")'), 'expected the live-reload path under both');
+    const module = await fetchBody(boundPort(basedServer), '/mounted/module.js', { 'x-forwarded-prefix': '/app' });
+    ok(module.includes('\'/app/mounted/node_modules/demo-package/index.js\''), `expected a rewritten specifier under both, got: ${module}`);
   });
 
   it('serves unprefixed requests untouched when no prefix is announced', async () => {
@@ -297,7 +325,7 @@ describe('forwarded prefix', () => {
     // test process happens to run from.
     const unprefixed = await fetchBody(boundPort(server), '/module.js');
     ok(unprefixed.includes('\'/node_modules/demo-package/index.js\''), `expected an unprefixed rewritten specifier, got: ${unprefixed}`);
-    const prefixed = await fetchBody(boundPort(server), '/mounted/app/module.js', { 'x-forwarded-prefix': '/mounted/app' });
+    const prefixed = await fetchBody(boundPort(server), '/module.js', { 'x-forwarded-prefix': '/mounted/app' });
     ok(prefixed.includes('\'/mounted/app/node_modules/demo-package/index.js\''), `expected a rewritten specifier under the prefix, got: ${prefixed}`);
     const unprefixedAgain = await fetchBody(boundPort(server), '/module.js');
     strictEqual(unprefixedAgain, unprefixed, 'expected the prefixed variant to be cached separately');
@@ -428,8 +456,8 @@ describe('directory listing', () => {
     ok(body.includes('nested index'), `expected the directory's own index.html, got: ${body}`);
   });
 
-  it('links entries under the announced mount prefix', async () => {
-    const body = await fetchBody(boundPort(server), '/mounted/app/', { 'x-forwarded-prefix': '/mounted/app' });
+  it('links entries under the announced prefix', async () => {
+    const body = await fetchBody(boundPort(server), '/', { 'x-forwarded-prefix': '/mounted/app' });
     ok(body.includes('href="/mounted/app/video%20%26%20clip.mp4"'), `expected prefixed entry links, got: ${body}`);
   });
 
@@ -641,10 +669,13 @@ describe('range requests', () => {
 describe('protocols', { timeout: 30_000 }, () => {
   const authorization = `Basic ${Buffer.from('user:password').toString('base64')}`;
   const proxiedUrls: string[] = [];
+  const announcedPrefixes: unknown[] = [];
   const target = createServer(async (request, response) => {
     proxiedUrls.push(request.url ?? '');
+    announcedPrefixes.push(request.headers['x-forwarded-prefix']);
     response.end(`${request.method} ${request.headers['x-forwarded-host']} ${await text(request)}`);
-  }).on('upgrade', (_request, socket) => {
+  }).on('upgrade', (request, socket) => {
+    announcedPrefixes.push(request.headers['x-forwarded-prefix']);
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: echo\r\n\r\n');
     socket.pipe(socket);
   });
@@ -779,6 +810,34 @@ describe('protocols', { timeout: 30_000 }, () => {
     socket.write('frame');
     strictEqual(String((await once(socket, 'data'))[0]), 'frame');
     socket.destroy();
+  });
+
+  it('announces to a proxy target all that was removed from the path, its own base included', async () => {
+    const proxy = { '/api': `http://127.0.0.1:${(target.address() as AddressInfo).port}` };
+    const basedServer = new Server({ rootPath, port: 0, base: 'mounted', proxy });
+    await basedServer.ready;
+    const port = boundPort(basedServer);
+    try {
+      for (const [announced, expected] of [['/app', '/app/mounted'], ['../malformed', '/mounted']]) {
+        const headers = { 'x-forwarded-prefix': announced };
+        announcedPrefixes.length = 0;
+        await fetchBody(port, '/mounted/api', headers);
+        const upgrade = httpsRequest({ host: 'localhost', port, path: '/mounted/api', headers: { ...headers, connection: 'Upgrade', upgrade: 'websocket' }, rejectUnauthorized: false }).end();
+        (await once(upgrade, 'upgrade'))[1].destroy();
+        const session = connect(`https://localhost:${port}`, { rejectUnauthorized: false });
+        await once(session, 'remoteSettings');
+        const stream = session.request({ ':method': 'CONNECT', ':protocol': 'websocket', ':path': '/mounted/api', ...headers });
+        await once(stream, 'response');
+        stream.destroy();
+        session.close();
+        strictEqual(announcedPrefixes.join(), [expected, expected, expected].join());
+      }
+    }
+    finally {
+      await basedServer.close();
+    }
+    await fetchHttp1('/api', { headers: { 'x-forwarded-prefix': '../malformed' } });
+    strictEqual(announcedPrefixes.at(-1), undefined);
   });
 
   it('proxies a WebSocket opened over HTTP/2, only with the credentials', async () => {
