@@ -473,7 +473,7 @@ describe('dot segments', () => {
     await mkdir(join(rootPath, '.well-known'));
     await writeFile(join(rootPath, '.well-known', 'security.txt'), 'Contact: mailto:security@example.com');
     await mkdir(join(rootPath, 'sub', 'ABC~1'));
-    for (const name of ['ABCDEF~1.TXT', 'abcdef~1.txt', 'sub/ABC~1/file.txt', 'AB12CD~1', 'ABC~12.', 'ABC~1::$DATA', 'holiday~1.txt', 'photo~1-large.txt', 'notes.txt~', 'notes.~1~']) {
+    for (const name of ['ABCDEF~1.TXT', 'abcdef~1.txt', 'abcdef~1.js', 'sub/listed.txt', 'sub/ABC~1/file.txt', 'AB12CD~1', 'ABC~12.', 'ABC~1::$DATA', 'holiday~1.txt', 'main~12345678.js', 'photo~1-large.txt', 'notes.txt~', 'notes.~1~']) {
       await writeFile(join(rootPath, name), 'text');
     }
     server = new Server({ rootPath, watch: false, port: 0, directoryListing: true });
@@ -493,15 +493,15 @@ describe('dot segments', () => {
   });
 
   it('answers a Windows short name like a missing file, and leaves it out of listings', async () => {
-    for (const path of ['/ABCDEF~1.TXT', '/abcdef~1.txt', '/sub/ABC~1/file.txt', '/AB12CD~1', '/ABC~12.', '/ABC~1::$DATA']) {
+    for (const path of ['/ABCDEF~1.TXT', '/abcdef~1.txt', '/sub/ABC~1/file.txt', '/AB12CD~1', '/ABC~12.', '/ABC~1::$DATA', '/@resolve/./abcdef~1.js']) {
       strictEqual(await fetchStatus(boundPort(server), path), 404, path);
     }
-    const body = await fetchBody(boundPort(server), '/');
-    ok(!body.includes('~1'), `expected short names left out of the listing, got: ${body}`);
+    const body = await fetchBody(boundPort(server), '/sub/');
+    ok(body.includes('listed.txt') && !body.includes('ABC~1'), `expected short names left out of the listing, got: ${body}`);
   });
 
   it('still serves a longer name that holds a tilde', async () => {
-    for (const path of ['/holiday~1.txt', '/photo~1-large.txt', '/notes.txt~', '/notes.~1~']) {
+    for (const path of ['/holiday~1.txt', '/main~12345678.js', '/@resolve/./main~12345678.js', '/photo~1-large.txt', '/notes.txt~', '/notes.~1~']) {
       strictEqual(await fetchStatus(boundPort(server), path), 200, path);
     }
   });

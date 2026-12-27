@@ -48,9 +48,9 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"]/g, character => HTML_ESCAPES[character]);
 }
 
-// The name Windows generates beside a long one, `ABCDEF~1.TXT`. A trailing dot, space or
-// `:stream` still names the same file there.
-const WINDOWS_SHORT_NAME_REGEX = /^[^.]{1,6}~\d+(?:[. :]|$)/;
+// The name Windows generates beside a long one, `ABCDEF~1.TXT`: at most eight characters
+// before the extension. A trailing dot, space or `:stream` still names the same file there.
+const WINDOWS_SHORT_NAME_REGEX = /^(?![^. :]{9})[^. :]{1,6}~\d+(?:[. :]|$)/;
 
 /**
  * A dot segment — `.env`, `.git/`, `.npmrc` — is not served: a served root is usually a
@@ -759,7 +759,8 @@ export class Server {
             ? pathToFileURL(await moduleResolver.servedPathToSourcePath(refererUrl.pathname, servedRoot))
             : undefined;
           const servedModulePath = await moduleResolver.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot);
-          if (!servedModulePath || hasHiddenSegment(stripBasePrefix(servedModulePath, servedRoot.slice(0, -1)))) {
+          // A URL path, so it is decoded to the names on disk the rule reads.
+          if (!servedModulePath || hasHiddenSegment(decodeURIComponent(stripBasePrefix(servedModulePath, servedRoot.slice(0, -1))))) {
             moduleResolver.logUnresolvable(specifier, refererUrl?.pathname ?? servedRoot);
             response.writeHead(constants.HTTP_STATUS_NOT_FOUND);
             response.end();
