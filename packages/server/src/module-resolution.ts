@@ -384,9 +384,11 @@ export class ModuleResolver {
   async pageDirectoryUrl(pageServedPath: string, servedRoot: string): Promise<URL> {
     const pagePath = toPosixPath(await this.servedPathToSourcePath(pageServedPath, servedRoot));
     if (!pagePath.startsWith(this.#rootPrefix)) return this.#rootUrl;
-    let directory = pagePath.slice(0, pagePath.lastIndexOf('/'));
-    while (directory.startsWith(this.#rootPrefix) && !(await stat(directory).catch(() => null))?.isDirectory()) {
-      directory = directory.slice(0, directory.lastIndexOf('/'));
+    let directory = this.rootDirectory;
+    // From the root down: a made-up path costs one look past what is there, whatever its length.
+    for (const name of pagePath.slice(this.#rootPrefix.length).split('/').slice(0, -1)) {
+      if (!(await stat(`${directory}/${name}`).catch(() => null))?.isDirectory()) break;
+      directory += `/${name}`;
     }
     return pathToFileURL(`${directory}/`);
   }
