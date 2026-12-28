@@ -2,7 +2,7 @@ import { ok, rejects, strictEqual } from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
 import { createPrivateKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
 import { connect } from 'node:http2';
 import { request as httpsRequest } from 'node:https';
@@ -360,6 +360,58 @@ describe('forwarded prefix', () => {
     await writeFile(join(fixturePath, 'node_modules', 'late-package', 'package.json'), '{"name":"late-package","main":"index.js"}');
     await writeFile(join(fixturePath, 'node_modules', 'late-package', 'index.js'), '');
     ok((await fetchBody(boundPort(server), '/late.js')).includes('\'/node_modules/late-package/index.js\''));
+  });
+
+  // Each package names its file its own way, and `main.cjs` is there to be taken by mistake.
+  for (const [form, describeEntry] of Object.entries({
+    'a string': entry => ({ exports: `./${entry}/index.js` }),
+    'conditions': entry => ({ main: './main.cjs', exports: { browser: './main.cjs', import: `./${entry}/index.js` } }),
+    'a pattern': entry => ({ exports: { './*': `./${entry}/*.js` } }),
+    'main': entry => ({ main: `${entry}/index.js` }),
+  } satisfies { [form: string]: (entry: string) => object })) {
+    it(`follows an import whose file moved, named by ${form}, the importing module unchanged`, async () => {
+      const name = `moved-${form.replaceAll(' ', '-')}`;
+      const specifier = form === 'a pattern' ? `${name}/index` : name;
+      const packagePath = join(fixturePath, 'node_modules', name);
+      const writePackage = (entry: string): Promise<void> => writeFile(join(packagePath, 'package.json'), JSON.stringify({ name, ...describeEntry(entry) }));
+      await mkdir(join(packagePath, 'before'), { recursive: true });
+      await writePackage('before');
+      for (const file of ['before/index.js', 'index.js', 'main.cjs']) await writeFile(join(packagePath, file), '');
+      // One module served as written, one transpiled.
+      await mkdir(join(fixturePath, 'src'), { recursive: true });
+      await writeFile(join(fixturePath, `${name}.js`), `import '${specifier}';`);
+      await writeFile(join(fixturePath, 'src', `${name}.ts`), `import '${specifier}';`);
+      await writeFile(join(fixturePath, `${name}.html`), `<head></head><script type="module" src="/${name}.js"></script>`);
+      const expectEntry = async (entry: string): Promise<void> => {
+        const address = `/node_modules/${name}/${entry}/index.js`;
+        for (const path of [`/${name}.js`, `/dist/${name}.js`]) strictEqual(await fetchBody(boundPort(server), path), `import '${address}';`);
+        const page = await fetchBody(boundPort(server), `/${name}.html`);
+        ok(page.includes(`"${specifier}":"${address}"`), `expected ${address} in the import map, got: ${page}`);
+      };
+      await expectEntry('before');
+      await rename(join(packagePath, 'before'), join(packagePath, 'after'));
+      await writePackage('after');
+      await expectEntry('after');
+    });
+  }
+
+  it('moves a page\'s import map along with its modules when a scoped package is linked elsewhere', async () => {
+    const linkPath = join(fixturePath, 'node_modules', '@scoped', 'linked');
+    for (const version of ['1', '2']) {
+      await mkdir(join(fixturePath, 'versions', version), { recursive: true });
+      await writeFile(join(fixturePath, 'versions', version, 'package.json'), '{"name":"@scoped/linked","main":"index.js"}');
+      await writeFile(join(fixturePath, 'versions', version, 'index.js'), '');
+    }
+    await mkdir(join(fixturePath, 'node_modules', '@scoped'));
+    await writeFile(join(fixturePath, 'linked.js'), 'import \'@scoped/linked\';');
+    await writeFile(join(fixturePath, 'linked.html'), '<head></head><script type="module">import \'@scoped/linked\'; import \'./linked.js\';</script>');
+    for (const version of ['1', '2']) {
+      await rm(linkPath, { force: true });
+      await symlink(join(fixturePath, 'versions', version), linkPath);
+      const page = await fetchBody(boundPort(server), '/linked.html');
+      ok(page.includes(`"@scoped/linked":"/versions/${version}/index.js"`), `expected version ${version} in the import map, got: ${page}`);
+      strictEqual(await fetchBody(boundPort(server), '/linked.js'), `import '/versions/${version}/index.js';`);
+    }
   });
 
   it('leaves the start of a computed specifier as written', async () => {

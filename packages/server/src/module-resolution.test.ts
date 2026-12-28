@@ -209,6 +209,14 @@ describe('a resolver anchored somewhere other than the process working directory
     strictEqual(rewritten, 'export const url = import.meta.resolve(\'/node_modules/demo-package/index.js\');\n');
   });
 
+  // Each directory above a page is looked in, so a path made up in a header must not decide how many.
+  it('resolves a page\'s imports from a directory that exists, inside the root', async () => {
+    const madeUp = 'a/'.repeat(1000);
+    for (const [pagePath, directory] of [['/', '/'], [`/${madeUp}`, '/'], [`../${madeUp}`, '/'], [`/node_modules/demo-package/${madeUp}page`, '/node_modules/demo-package/']]) {
+      strictEqual((await resolver.pageDirectoryUrl(pagePath, '/')).href, pathToFileURL(join(temporaryRoot, directory)).href);
+    }
+  });
+
   // A minified bundle drops the space before a specifier's quote.
   it('rewrites minified imports, with no space before the specifier', async () => {
     const { code: rewritten } = await resolver.rewriteModuleSpecifiers('import{a as b}from"demo-package";import"demo-package";export*from"demo-package";\n', join(temporaryRoot, 'minified.js'), '/');

@@ -17,18 +17,19 @@ import { homedir, hostname, networkInterfaces as getNetworkInterfaces } from 'os
 import { extname, join } from 'path';
 import { basename as posixBasename, dirname as posixDirname, join as posixJoin } from 'path/posix';
 import { generate as generateSelfSignedCertificate } from 'selfsigned';
-import { pathToFileURL } from 'url';
 import { v5 as uuidv5 } from 'uuid';
 import { gzipSync } from 'zlib';
 
 import {
   getSourceFilePath,
   type ImportMap,
+  type ImportMapBuildResult,
   ModuleResolver,
   type PackageJson,
   resolvePackageExportPath,
   stripBasePrefix,
 } from './module-resolution.ts';
+import { areUpToDate, type FileVersions, TrackedFiles } from './tracked-files.ts';
 
 // Headers about one connection rather than the message, `trailer` among them since the proxy
 // forwards no trailers. Node throws on most of them where the answer cannot carry them.
@@ -123,7 +124,7 @@ const COMPRESSIBLE_EXTENSIONS = new Set([
   '.map', '.txt', '.md', '.xml', '.webmanifest', '.wasm',
 ]);
 // Generated responses (transpiled TypeScript, rewritten modules, compressed
-// statics) cached by source path, invalidated by mtime+size; bounded so a big
+// statics) cached by source path, invalidated by the files that shaped them; bounded so a big
 // tree can't grow the cache without limit (insertion order doubles as LRU).
 const CACHE_MAX_ENTRIES = 500;
 
@@ -139,10 +140,25 @@ type ResponseEntity = {
   gzip?: Buffer;
 };
 
-type CachedResponse = ResponseEntity & {
+type ProducedBody = {
+  body: string | Buffer;
+  isCacheable: boolean;
+  /** The other files that shaped the body, besides its own. */
+  versions?: FileVersions;
+};
+
+type CachedResponse = ResponseEntity & ProducedBody & {
   mtimeMs: number;
   size: number;
 };
+
+// Add an entry to a cache, or refresh its place: insertion order tracks recency, so the entry
+// dropped past the cap is the least recently used one.
+function remember<Entry>(cache: Map<string, Entry>, cacheKey: string, entry: Entry): void {
+  cache.delete(cacheKey);
+  cache.set(cacheKey, entry);
+  if (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
+}
 
 function contentEtag(body: string | Buffer): string {
   return `"${createHash('sha1').update(body).digest('base64url')}"`;
@@ -430,86 +446,52 @@ export class Server {
       url: new URL(target),
     }));
 
-    // Generated responses memoized by source path, invalidated by mtime+size —
-    // so a request for an unchanged file skips the read/transpile/rewrite work.
-    // Known limit: a rewritten module's specifier targets also depend on the
-    // node_modules layout, which mtime of the source does not track; after an
-    // install that changes resolution without touching sources, a server
-    // restart (or touching the file) refreshes the entry.
+    // Generated responses memoized by source path, invalidated by mtime+size and,
+    // for a rewritten module, by a change to the files its imports were resolved
+    // from — so a request for an unchanged file skips the read/transpile/rewrite work.
     const responseCache = new Map<string, CachedResponse>();
 
     // Return the cached entry for an unchanged file, or produce, cache and
-    // return a fresh one. Re-insertion keeps insertion order tracking recency,
-    // so the eviction drops the least recently used entry.
+    // return a fresh one.
     async function cachedResponse(
       cacheKey: string,
       fileStats: { mtimeMs: number; size: number },
-      produceBody: () => Promise<{ body: string | Buffer; isCacheable: boolean }>,
+      produceBody: () => Promise<ProducedBody>,
       etag?: string,
     ): Promise<CachedResponse> {
       let entry = responseCache.get(cacheKey);
-      if (!entry || entry.mtimeMs !== fileStats.mtimeMs || entry.size !== fileStats.size) {
-        const { body, isCacheable } = await produceBody();
-        entry = { mtimeMs: fileStats.mtimeMs, size: fileStats.size, body, etag: etag ?? contentEtag(body) };
-        if (!isCacheable) return entry;
+      if (!entry || entry.mtimeMs !== fileStats.mtimeMs || entry.size !== fileStats.size || (entry.versions && !await areUpToDate(entry.versions))) {
+        const produced = await produceBody();
+        entry = { ...produced, mtimeMs: fileStats.mtimeMs, size: fileStats.size, etag: etag ?? contentEtag(produced.body) };
+        if (!entry.isCacheable) return entry;
       }
-      responseCache.delete(cacheKey);
-      responseCache.set(cacheKey, entry);
-      if (responseCache.size > CACHE_MAX_ENTRIES) {
-        responseCache.delete(responseCache.keys().next().value!);
-      }
+      remember(responseCache, cacheKey, entry);
       return entry;
     }
 
     // A module with an unresolved import is not cached: the package it lacks can be
     // installed or built without the module itself changing.
-    async function rewriteModule(content: string, sourceFilePath: string, servedRoot: string): Promise<{ body: string; isCacheable: boolean }> {
-      const { code, isResolved } = await moduleResolver.rewriteModuleSpecifiers(content, sourceFilePath, servedRoot);
-      return { body: code, isCacheable: isResolved };
+    async function rewriteModule(content: string, sourceFilePath: string, servedRoot: string): Promise<ProducedBody> {
+      const { code, isResolved, versions } = await moduleResolver.rewriteModuleSpecifiers(content, sourceFilePath, servedRoot);
+      return { body: code, isCacheable: isResolved, versions };
     }
 
-    // Import maps memoized per page. A map is only rebuilt when one of the
-    // files that shaped it (crawled module sources, the page itself, the
-    // enumerated node_modules directories) changes on disk — stat'ing those is
-    // orders of magnitude cheaper than re-crawling the module graph.
-    const importMapCache = new Map<string, { importMap: ImportMap; dependencyVersions: Map<string, number> }>();
+    // Import maps memoized per page. A map is only rebuilt when one of the files
+    // that shaped it changes on disk — stat'ing those is far cheaper than
+    // re-crawling the module graph.
+    const importMapCache = new Map<string, ImportMapBuildResult>();
 
-    async function fileVersion(dependencyPath: string): Promise<number> {
-      const stats = await stat(dependencyPath).catch(() => null);
-      return stats ? stats.mtimeMs : -1;
-    }
-
-    async function getImportMap(htmlContent: string, pageServedPath: string, pageFilePath: string, servedRoot: string): Promise<ImportMap> {
+    async function getImportMap(htmlContent: string, pageVersions: FileVersions, pageServedPath: string, servedRoot: string): Promise<ImportMap> {
       // The address alone does not say which part of it is the prefix: `/app/page.html`
       // is `/page.html` behind a proxy at `/app`, or a file in `app/` without one.
       const cacheKey = `${servedRoot}\0${pageServedPath}`;
-      const cached = importMapCache.get(cacheKey);
-      if (cached) {
-        const versionChecks = await Promise.all(
-          [...cached.dependencyVersions].map(async ([dependencyPath, version]) => await fileVersion(dependencyPath) === version),
-        );
-        if (versionChecks.every(Boolean)) {
-          // Re-insertion keeps insertion order tracking recency, like the
-          // response cache.
-          importMapCache.delete(cacheKey);
-          importMapCache.set(cacheKey, cached);
-          return cached.importMap;
-        }
+      let entry = importMapCache.get(cacheKey);
+      if (!entry || !await areUpToDate(entry.versions)) {
+        const { importMap, versions } = await moduleResolver.buildImportMap(htmlContent, pageServedPath, servedRoot);
+        entry = { importMap, versions: new Map([...versions, ...pageVersions]) };
       }
-      const { importMap, dependencyPaths } = await moduleResolver.buildImportMap(htmlContent, pageServedPath, servedRoot);
-      // The page file itself is always a dependency: editing its module scripts
-      // must invalidate the map even when no crawled module changed.
-      const dependencyVersions = new Map(await Promise.all(
-        [...new Set([pageFilePath, ...dependencyPaths])].map(async (dependencyPath): Promise<[string, number]> =>
-          [dependencyPath, await fileVersion(dependencyPath)]),
-      ));
-      importMapCache.set(cacheKey, { importMap, dependencyVersions });
-      // Same cap as the response cache: the key embeds the per-request prefix,
-      // so unique header values must not grow the cache without bound.
-      if (importMapCache.size > CACHE_MAX_ENTRIES) {
-        importMapCache.delete(importMapCache.keys().next().value!);
-      }
-      return importMap;
+      remember(importMapCache, cacheKey, entry);
+      return entry.importMap;
     }
 
     /**
@@ -767,7 +749,7 @@ export class Server {
           // No referer means no page to resolve from; the resolver falls back
           // to the served root.
           const parentUrl = refererUrl
-            ? pathToFileURL(await moduleResolver.servedPathToSourcePath(refererUrl.pathname, servedRoot))
+            ? await moduleResolver.pageDirectoryUrl(refererUrl.pathname, servedRoot)
             : undefined;
           const servedModulePath = await moduleResolver.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot);
           // A URL path, so it is decoded to the names on disk the rule reads.
@@ -939,6 +921,9 @@ export class Server {
          * precedes it, so both run even where it refuses inline scripts.
          */
         if ((watch || resolveModules) && fileExtension === '.html') {
+          // Tracked before it is read: a page saved meanwhile then has its map rebuilt.
+          const pageFiles = new TrackedFiles();
+          await pageFiles.track(responseFilePath);
           const fileContent = await readFile(responseFilePath, {
             encoding: 'utf-8',
           });
@@ -954,7 +939,7 @@ export class Server {
           const scripts: string[] = [];
           if (resolveModules) {
             const pageServedPath = `${servedRoot.slice(0, -1)}${filePath.slice(rootDirectory.length)}`;
-            const importMap = await getImportMap(fileContent, pageServedPath, responseFilePath, servedRoot);
+            const importMap = await getImportMap(fileContent, pageFiles.versions, pageServedPath, servedRoot);
             // The map must precede every module script.
             if (Object.keys(importMap.imports).length) {
               scripts.push(`<script type="importmap">${JSON.stringify(importMap)}</script>`);

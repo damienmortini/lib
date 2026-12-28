@@ -4,8 +4,10 @@ What the server does — [TypeScript served from `src/` behind the `dist/` URL][
 and the [injected import map][import-map] that lets browser code import installed
 packages by bare name — is documented in [README.md](./README.md), along with every
 CLI flag. Read it there; do not restate it here. The implementation lives in
-`src/server.ts` (request pipeline) and `src/module-resolution.ts` (resolution,
-import-map generation, dist→src mapping).
+`src/server.ts` (request pipeline), `src/module-resolution.ts` (import-map
+generation, dist→src mapping, one served URL per package), `src/node-resolution.ts`
+(Node's resolution algorithm) and `src/tracked-files.ts` (when what was built from
+files is out of date).
 
 ## Working on code this server serves
 

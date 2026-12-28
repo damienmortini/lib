@@ -156,10 +156,9 @@ Map entries point at each package's **published** entry point (typically
 `dist/….js`), which is also what the browser requests, so the URLs in the map
 stay stable while the code behind them is always
 [the live source](#typescript-served-from-source-no-build-step). A package whose
-`dist/` has never been built still gets a map entry: when Node resolution fails
-because the target file is absent, the specifier is resolved through the
-package's `package.json` as long as its `src/` counterpart exists, and the
-request is then answered from there.
+`dist/` has never been built still gets a map entry, the one it will have once
+built, as long as the `src/` counterpart of its target exists: the request is
+then answered from there.
 
 ### Limits
 
