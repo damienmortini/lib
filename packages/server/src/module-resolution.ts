@@ -2,20 +2,21 @@
  * Module-resolution subsystem for the dev server.
  *
  * Owns everything between a bare import specifier and the URL the browser
- * loads: Node-style per-importer resolution (with a package.json fallback for
- * unbuilt dist targets), canonicalization of symlinked paths onto one served
+ * loads: Node-style per-importer resolution (with a fallback for what a package
+ * does not export), canonicalization of symlinked paths onto one served
  * URL, the dist→src source mapping, and per-page import-map generation with
  * an installed-package enumeration backing the /@resolve/ on-demand route.
  * Everything anchors on the served root a ModuleResolver is constructed with.
  */
 
-import { readdir, readFile, readlink, realpath, stat } from 'fs/promises';
-import { moduleResolve } from 'import-meta-resolve';
+import { readdir, readlink, realpath, stat } from 'fs/promises';
 import { dirname, extname, join, resolve } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 
+import { type PackageFiles, resolveBareSpecifier } from './node-resolution.ts';
+import { type FileVersions, TrackedFiles } from './tracked-files.ts';
+
 const PACKAGE_EXPORT_CONDITIONS = ['browser', 'import', 'default', 'module', 'require'];
-const MODULE_RESOLVE_CONDITIONS = new Set(['module', 'import', 'default']);
 
 function toPosixPath(path: string): string {
   return path.replaceAll(/\\/g, '/');
@@ -56,17 +57,22 @@ export function resolvePackageExportPath(
   return undefined;
 }
 
-export async function getSourceFilePath(filePath: string): Promise<string | undefined> {
-  if (!filePath.includes('/dist/')) return undefined;
+// The sources a file under `dist/` can be served from, the preferred one first.
+function sourceFilePathCandidates(filePath: string): string[] {
+  if (!filePath.includes('/dist/')) return [];
 
   const sourceBaseFilePath = filePath.replace(/\/dist\/(?!.*\/dist\/)/, '/src/');
-  const sourceFilePathCandidates = [sourceBaseFilePath];
+  const candidates = [sourceBaseFilePath];
 
   if (filePath.endsWith('.js')) {
-    sourceFilePathCandidates.unshift(sourceBaseFilePath.replace(/\.js$/, '.ts'));
+    candidates.unshift(sourceBaseFilePath.replace(/\.js$/, '.ts'));
   }
 
-  for (const sourceFilePathCandidate of sourceFilePathCandidates) {
+  return candidates;
+}
+
+export async function getSourceFilePath(filePath: string): Promise<string | undefined> {
+  for (const sourceFilePathCandidate of sourceFilePathCandidates(filePath)) {
     const sourceFileMetadata = await stat(sourceFilePathCandidate).catch(() => null);
     if (sourceFileMetadata?.isFile()) {
       return sourceFilePathCandidate;
@@ -92,46 +98,52 @@ function servedPathWithinAdoptedMount(adoptedMounts: Array<{ targetPath: string;
 }
 
 /**
- * Resolve a bare specifier when its build output is missing on disk.
- *
- * Node resolution (and therefore moduleResolve) throws ERR_MODULE_NOT_FOUND when a package's
- * `main`/`exports` target has not been built yet. The server transpiles `dist/*` from `src/*`
- * on the fly, so the path is valid even though the file is absent. Locate the package through
- * its always-present `package.json` and rebuild the module URL, undefined when neither the file
- * nor the source it would be served from exists.
- * The `package.json` lookup walks the `node_modules` chain directly (like Node's package
- * lookup) because resolving `<package>/package.json` through moduleResolve throws
- * ERR_PACKAGE_PATH_NOT_EXPORTED for packages whose `exports` map does not expose it.
+ * Resolve a bare specifier Node finds no file for: a subpath its package does not export, or an
+ * export whose file is only there under another condition. Undefined when neither the file nor the
+ * source it would be served from exists.
  */
-async function resolveUnbuiltSpecifier(specifier: string, parentUrl: URL): Promise<URL | undefined> {
+async function resolveUnexportedSpecifier(specifier: string, parentUrl: URL, files: PackageFiles): Promise<URL | undefined> {
   const segments = specifier.split('/');
   const packageName = specifier.startsWith('@') ? segments.slice(0, 2).join('/') : segments[0];
   const subPath = specifier.slice(packageName.length + 1);
 
   let packageJsonUrl: URL;
+  let packageJsonContent: string | undefined;
   let directoryUrl = new URL('.', parentUrl);
   while (true) {
-    const candidateUrl = new URL(`node_modules/${packageName}/package.json`, directoryUrl);
-    const candidateStats = await stat(fileURLToPath(candidateUrl)).catch(() => null);
-    if (candidateStats?.isFile()) {
-      packageJsonUrl = candidateUrl;
-      break;
-    }
+    packageJsonUrl = new URL(`node_modules/${packageName}/package.json`, directoryUrl);
+    packageJsonContent = await files.read(fileURLToPath(packageJsonUrl));
+    if (packageJsonContent !== undefined) break;
     const parentDirectoryUrl = new URL('..', directoryUrl);
     if (parentDirectoryUrl.href === directoryUrl.href) return undefined;
     directoryUrl = parentDirectoryUrl;
   }
 
-  const packageJson = JSON.parse(await readFile(fileURLToPath(packageJsonUrl), 'utf-8')) as PackageJson;
+  const packageJson = JSON.parse(packageJsonContent) as PackageJson;
   const rootExport = typeof packageJson.exports === 'string' ? packageJson.exports : packageJson.exports?.['.'];
   const relativePath = subPath
     ? resolvePackageExportPath(packageJson.exports?.[`./${subPath}`]) ?? subPath
     : resolvePackageExportPath(rootExport) ?? packageJson.main ?? 'index.js';
 
   const moduleUrl = new URL(relativePath, packageJsonUrl);
-  const modulePath = fileURLToPath(moduleUrl);
-  const isServed = (await stat(modulePath).catch(() => null))?.isFile() || await getSourceFilePath(toPosixPath(modulePath));
-  return isServed ? moduleUrl : undefined;
+  return await files.isLoadable(moduleUrl) ? moduleUrl : undefined;
+}
+
+/** The files a build resolves its imports from: a module not built yet is served from its source. */
+class ServedFiles extends TrackedFiles implements PackageFiles {
+  async isLoadable(url: URL): Promise<boolean> {
+    const path = toPosixPath(fileURLToPath(url));
+    for (const candidate of [...sourceFilePathCandidates(path), path]) {
+      if ((await this.track(candidate)).isFile) return true;
+    }
+    return false;
+  }
+
+  // Looked for in the directory that holds it first: where that is missing, as in most of the
+  // directories above a module, every package looked for there shares the one look.
+  async isDirectory(path: string): Promise<boolean> {
+    return (await this.track(dirname(path))).isDirectory && (await this.track(path)).isDirectory;
+  }
 }
 
 export type ImportMap = {
@@ -142,14 +154,12 @@ export type ImportMap = {
 export type ImportMapBuildResult = {
   importMap: ImportMap;
   /**
-   * Every path whose content shaped the map: the crawled module sources, the
-   * page's own source file, and the node_modules directories enumerated for
-   * the installed-package fallback. Callers can cache the map and revalidate
-   * it by comparing these paths' mtimes instead of re-crawling the graph.
-   * (package.json files read during unbuilt-specifier fallback are not listed
-   * individually; the node_modules directory mtimes cover installs/removals.)
+   * Every file that shaped the map, besides the page: the crawled module sources, the
+   * node_modules directories enumerated for the installed-package fallback, and what the
+   * imports were resolved from. Callers can cache the map while `areUpToDate` says they are unchanged,
+   * instead of re-crawling the graph.
    */
-  dependencyPaths: string[];
+  versions: FileVersions;
 };
 
 // Static imports, re-exports, literal dynamic imports and `import.meta.resolve('…')`
@@ -316,26 +326,36 @@ export class ModuleResolver {
     return await getSourceFilePath(diskPath) ?? diskPath;
   }
 
+  async #resolveAsNode(specifier: string, importerUrl: URL, files: ServedFiles): Promise<URL | undefined> {
+    // The /@resolve/ route passes on a relative one too.
+    const url = RELATIVE_SPECIFIER_REGEX.test(specifier)
+      ? new URL(specifier, importerUrl)
+      : await resolveBareSpecifier(specifier, importerUrl, files);
+    // A builtin is no file, and no other package stands in for it.
+    return url && (url.protocol === 'node:' || await files.isLoadable(url)) ? url : undefined;
+  }
+
   // Resolve a bare specifier from a parent module to its canonical served path,
   // or undefined when it cannot be resolved. A specifier with no page of its own
   // to resolve from (the /@resolve/ route reached without a referer) passes no
-  // parent and is resolved from the served root. The optional memo collapses
-  // repeat canonicalizations of the same resolved URL within one request.
+  // parent and is resolved from the served root. One build passes its files, to
+  // track what the result depends on, and a memo, which collapses repeat
+  // canonicalizations of the same resolved URL.
   async resolveSpecifierToServedPath(
     specifier: string,
     parentUrl: URL | undefined,
     servedRoot: string,
+    files = new ServedFiles(),
     canonicalServedPaths?: Map<string, Promise<string>>,
   ): Promise<string | undefined> {
     const importerUrl = parentUrl ?? this.#rootUrl;
     let moduleUrl: URL | undefined;
     try {
-      moduleUrl = moduleResolve(specifier, importerUrl, MODULE_RESOLVE_CONDITIONS, true);
+      moduleUrl = await this.#resolveAsNode(specifier, importerUrl, files) ?? await resolveUnexportedSpecifier(specifier, importerUrl, files);
     }
     catch {
       // Nothing resolves through a package.json that cannot be read, half-written by an
       // install, or to a path no file can have (an encoded slash).
-      moduleUrl = await resolveUnbuiltSpecifier(specifier, importerUrl).catch(() => undefined);
     }
     // A module outside the root (a dependency hoisted above it) has no served
     // URL; its file:// href would only fail in the browser as an opaque
@@ -347,10 +367,28 @@ export class ModuleResolver {
       // Arrow replacer so `$`-sequences in servedRoot are treated literally, not
       // as String.replace special patterns ($&, $', …).
       servedPathPromise = this.#canonicalizeModuleUrl(moduleUrl)
-        .then(canonicalUrl => canonicalUrl.href.replace(this.#rootUrl.href, () => servedRoot));
+        .then(async (canonicalUrl) => {
+          // Tracks the file itself as well: moved behind a link, it keeps its version there.
+          await files.isLoadable(canonicalUrl);
+          return canonicalUrl.href.replace(this.#rootUrl.href, () => servedRoot);
+        });
       canonicalServedPaths?.set(moduleUrl.href, servedPathPromise);
     }
     return servedPathPromise;
+  }
+
+  /**
+   * The directory a page's imports resolve from, by the path it was requested at: the nearest
+   * there is, since a client-side route names none, and a made-up path could be any length.
+   */
+  async pageDirectoryUrl(pageServedPath: string, servedRoot: string): Promise<URL> {
+    const pagePath = toPosixPath(await this.servedPathToSourcePath(pageServedPath, servedRoot));
+    if (!pagePath.startsWith(this.#rootPrefix)) return this.#rootUrl;
+    let directory = pagePath.slice(0, pagePath.lastIndexOf('/'));
+    while (directory.startsWith(this.#rootPrefix) && !(await stat(directory).catch(() => null))?.isDirectory()) {
+      directory = directory.slice(0, directory.lastIndexOf('/'));
+    }
+    return pathToFileURL(`${directory}/`);
   }
 
   // Quoted by JSON.stringify: the /@resolve/ route passes on what a request asked for.
@@ -371,13 +409,15 @@ export class ModuleResolver {
    * specifiers and full URLs (node:, data:, https:, …) are left untouched, and an
    * unresolvable bare specifier is left as-is so the browser error still names it, and
    * `isResolved` is then false: installing the package changes the result, not the content.
+   * So does moving one: `versions` holds the files the others were resolved from.
    */
   async rewriteModuleSpecifiers(
     content: string,
     importerSourceFilePath: string,
     servedRoot: string,
-  ): Promise<{ code: string; isResolved: boolean }> {
+  ): Promise<{ code: string; isResolved: boolean; versions: FileVersions }> {
     let isResolved = true;
+    const files = new ServedFiles();
     const parentUrl = pathToFileURL(importerSourceFilePath);
     const canonicalServedPaths = new Map<string, Promise<string>>();
     const replacements = await Promise.all(
@@ -385,7 +425,7 @@ export class ModuleResolver {
         const group = specifierGroup(match);
         const specifier = match[group]!;
         if (RELATIVE_SPECIFIER_REGEX.test(specifier) || UNRESOLVED_SPECIFIER_REGEX.test(specifier)) return undefined;
-        const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, canonicalServedPaths);
+        const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, files, canonicalServedPaths);
         if (!servedModulePath) {
           this.logUnresolvable(specifier, importerSourceFilePath);
           isResolved = false;
@@ -399,14 +439,14 @@ export class ModuleResolver {
     );
     // matchAll yields matches in source order, so the splices are already sorted.
     const splices = replacements.filter(replacement => replacement !== undefined);
-    if (!splices.length) return { code: content, isResolved };
+    if (!splices.length) return { code: content, isResolved, versions: files.versions };
     let result = '';
     let cursor = 0;
     for (const { start, end, text } of splices) {
       result += content.slice(cursor, start) + text;
       cursor = end;
     }
-    return { code: result + content.slice(cursor), isResolved };
+    return { code: result + content.slice(cursor), isResolved, versions: files.versions };
   }
 
   /**
@@ -429,7 +469,8 @@ export class ModuleResolver {
     const scopes: { [scopePrefix: string]: { [specifier: string]: string } } = {};
     const visitedModulePaths = new Set<string>();
     const visitedSourceDirectories = new Set<string>();
-    const dependencyPaths = new Set<string>();
+    const files = new ServedFiles();
+    const pageSourceFilePath = await this.servedPathToSourcePath(pageServedPath, servedRoot);
     // Many modules import the same package; canonicalize each resolved URL once.
     const canonicalServedPaths = new Map<string, Promise<string>>();
     const mappedSpecifiers = pageMappedSpecifiers(htmlContent);
@@ -448,10 +489,10 @@ export class ModuleResolver {
 
     const crawlModule = async (servedModulePath: string): Promise<void> => {
       const sourceFilePath = await this.servedPathToSourcePath(servedModulePath, servedRoot);
-      dependencyPaths.add(sourceFilePath);
+      await files.track(sourceFilePath);
       visitedSourceDirectories.add(toPosixPath(dirname(sourceFilePath)));
-      const content = await readFile(sourceFilePath, { encoding: 'utf-8' }).catch(() => null);
-      if (content === null) return;
+      const content = await files.read(sourceFilePath).catch(() => undefined);
+      if (content === undefined) return;
       await collectImports(content, sourceFilePath, servedModulePath);
     };
 
@@ -465,7 +506,7 @@ export class ModuleResolver {
           await crawl(specifier, importerBaseUrl);
           return;
         }
-        const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, canonicalServedPaths);
+        const servedModulePath = await this.resolveSpecifierToServedPath(specifier, parentUrl, servedRoot, files, canonicalServedPaths);
         // Leave an unresolvable specifier out of the map so the browser error
         // names the real specifier. A module's own are logged when it is served
         // (rewriteModuleSpecifiers); an inline script's are only ever seen here.
@@ -490,20 +531,16 @@ export class ModuleResolver {
 
     const pageBaseUrl = new URL(pageServedPath, SERVED_PATH_BASE);
     const scriptCrawls: Promise<void>[] = [];
-    let pageSourcePathPromise: Promise<string> | undefined;
     for (const scriptMatch of htmlContent.matchAll(MODULE_SCRIPT_REGEX)) {
       const sourceAttribute = scriptMatch[1].match(/(?<![\w.-])src\s*=\s*(?:["']([^"']+)["']|([^\s"'>]+))/i);
       if (sourceAttribute) {
         scriptCrawls.push(crawl(sourceAttribute[1] ?? sourceAttribute[2], pageBaseUrl));
       }
       else {
-        const inlineScriptBody = scriptMatch[2];
-        pageSourcePathPromise ??= this.servedPathToSourcePath(pageServedPath, servedRoot);
-        scriptCrawls.push(pageSourcePathPromise
-          .then(pageSourceFilePath => collectImports(inlineScriptBody, pageSourceFilePath, pageServedPath)));
+        scriptCrawls.push(collectImports(scriptMatch[2], pageSourceFilePath, pageServedPath));
       }
     }
-    if (!scriptCrawls.length) return { importMap, dependencyPaths: [...dependencyPaths] };
+    if (!scriptCrawls.length) return { importMap, versions: files.versions };
 
     await Promise.all(scriptCrawls);
 
@@ -516,8 +553,6 @@ export class ModuleResolver {
     // through /@resolve/ was never crawled, so names visible solely from its
     // own non-hoisted node_modules are not enumerated. A name the page maps
     // itself needs no fallback, and this map, injected first, would win over it.
-    const pageSourceFilePath = await (pageSourcePathPromise ?? this.servedPathToSourcePath(pageServedPath, servedRoot));
-    dependencyPaths.add(pageSourceFilePath);
     visitedSourceDirectories.add(toPosixPath(dirname(pageSourceFilePath)));
     const nodeModulesDirectories = new Set<string>();
     for (const sourceDirectory of visitedSourceDirectories) {
@@ -529,11 +564,14 @@ export class ModuleResolver {
     }
     const installedPackageNames = new Set<string>();
     await Promise.all(Array.from(nodeModulesDirectories, async (nodeModulesDirectory) => {
+      await files.track(nodeModulesDirectory);
       const entryNames = await readdir(nodeModulesDirectory).catch((): string[] => []);
       await Promise.all(entryNames.map(async (entryName) => {
         if (entryName.startsWith('.')) return;
         if (entryName.startsWith('@')) {
-          for (const scopedName of await readdir(`${nodeModulesDirectory}/${entryName}`).catch((): string[] => [])) {
+          const scopeDirectory = `${nodeModulesDirectory}/${entryName}`;
+          await files.track(scopeDirectory);
+          for (const scopedName of await readdir(scopeDirectory).catch((): string[] => [])) {
             if (!scopedName.startsWith('.')) installedPackageNames.add(`${entryName}/${scopedName}`);
           }
         }
@@ -548,11 +586,8 @@ export class ModuleResolver {
         if (!mappedSpecifiers.has(name)) importMap.imports[name] ??= `${servedRoot}@resolve/${name}`;
       }
     }
-    for (const nodeModulesDirectory of nodeModulesDirectories) {
-      dependencyPaths.add(nodeModulesDirectory);
-    }
 
     if (Object.keys(scopes).length) importMap.scopes = scopes;
-    return { importMap, dependencyPaths: [...dependencyPaths] };
+    return { importMap, versions: files.versions };
   }
 }
