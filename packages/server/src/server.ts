@@ -450,13 +450,15 @@ export class Server {
 
     // The proxy a path falls under, and the path to ask its target for. Dot segments are resolved
     // first, `%2e` ones included, and a proxy path matches whole segments: neither `/api/../admin`
-    // nor `/apixyz` is under `/api`.
+    // nor `/apixyz` is under `/api`. A target may read an encoded slash or backslash as a slash, so
+    // the path has to be under the proxy that way too: `/api/..%2Fadmin` is not.
     function matchProxy(servedPath: string): { targetUrl: URL; targetPath: string } | undefined {
       if (!servedPath.startsWith('/')) return undefined;
       // Joined rather than resolved: a path starting with `//` would name its own host.
       const { pathname, search } = new URL(`${SERVED_PATH_ORIGIN}${servedPath}`);
-      const entry = proxyEntries.find(({ path: proxyPath }) => pathname === proxyPath
-        || pathname.startsWith(proxyPath.endsWith('/') ? proxyPath : `${proxyPath}/`));
+      const decodedPathname = new URL(`${SERVED_PATH_ORIGIN}${pathname.replace(/%2f|%5c/gi, '/')}`).pathname;
+      const entry = proxyEntries.find(({ path: proxyPath }) => [pathname, decodedPathname].every(path => path === proxyPath
+        || path.startsWith(proxyPath.endsWith('/') ? proxyPath : `${proxyPath}/`)));
       return entry && { targetUrl: entry.url, targetPath: pathname + search };
     }
 
