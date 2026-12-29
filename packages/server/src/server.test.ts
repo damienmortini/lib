@@ -842,7 +842,7 @@ describe('protocols', { timeout: 30_000 }, () => {
     await once(session, 'remoteSettings');
     proxiedUrls.length = 0;
     announcedPrefixes.length = 0;
-    for (const path of ['/api/../admin.txt', '/api/%2e%2E/admin.txt', '/api/..\\admin.txt', '/api/..%2Fadmin.txt', '/api/%2e%2e%5cadmin.txt', '/apixyz.txt']) {
+    for (const path of ['/api/../admin.txt', '/api/%2e%2E/admin.txt', '/api/..\\admin.txt', '/api/..%2Fadmin.txt', '/api/%2e%2e%5cadmin.txt', '/api/..;/admin.txt', '/api/..%3Bx%2Fadmin.txt', '/apixyz.txt']) {
       strictEqual(await statusOf(path), 404, path);
       strictEqual(await statusOf(path, { connection: 'Upgrade', upgrade: 'websocket' }), 404, path);
       const stream = session.request({ ':method': 'CONNECT', ':protocol': 'websocket', ':path': path, authorization });
@@ -852,8 +852,8 @@ describe('protocols', { timeout: 30_000 }, () => {
     session.close();
     strictEqual(announcedPrefixes.length, 0, 'the target was reached');
 
-    for (const path of ['/api', '/api?query=../x', '/api/file', '/api/a%2Fb', '/other/../api/file']) strictEqual(await statusOf(path), 200, path);
-    strictEqual(proxiedUrls.join(), '/api,/api?query=../x,/api/file,/api/a%2Fb,/api/file');
+    for (const path of ['/api', '/api?query=../x', '/api/file', '/api/a%2Fb', '/api/file;a=b', '/other/../api/file']) strictEqual(await statusOf(path), 200, path);
+    strictEqual(proxiedUrls.join(), '/api,/api?query=../x,/api/file,/api/a%2Fb,/api/file;a=b,/api/file');
   });
 
   it('refuses an HTTP/1.1 request without the credentials', async () => {
