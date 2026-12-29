@@ -22,7 +22,9 @@ The server takes `--port` (3000 by default), or the next free port above it when
 taken. `--port 0` leaves the choice to the system, at the moment the server binds, so two
 servers started together never land on the same port; the URL it prints says which it got.
 
-`--watch` and `--proxy` may be repeated. `--directory-listing` serves a
+`--watch` and `--proxy` may be repeated. A `--proxy` path matches whole segments, once `..` is
+resolved: `/api` covers `/api` and `/api/users`, not `/apixyz` nor `/api/../admin`; one ending
+in `/` covers what is below it. `--directory-listing` serves a
 browsable listing for a directory that has no `index.html`, which otherwise
 404s; it is off by default because a listing exposes every file name under the
 served root. A path with any segment starting with `.` — `.env`, `.git/`,

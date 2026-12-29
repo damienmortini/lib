@@ -832,6 +832,30 @@ describe('protocols', { timeout: 30_000 }, () => {
     strictEqual(proxiedUrls.at(-1), '//other-host.invalid/file');
   });
 
+  it('proxies only what is under the proxy path, over HTTP and WebSocket', async () => {
+    const statusOf = async (path: string, headers: Record<string, string> = {}): Promise<number | undefined> => {
+      const response = await fetchHttp1(path, { headers });
+      response.resume();
+      return response.statusCode;
+    };
+    const session = connect(`https://localhost:${boundPort(server)}`, { rejectUnauthorized: false });
+    await once(session, 'remoteSettings');
+    proxiedUrls.length = 0;
+    announcedPrefixes.length = 0;
+    for (const path of ['/api/../admin.txt', '/api/%2e%2E/admin.txt', '/api/..\\admin.txt', '/apixyz.txt']) {
+      strictEqual(await statusOf(path), 404, path);
+      strictEqual(await statusOf(path, { connection: 'Upgrade', upgrade: 'websocket' }), 404, path);
+      const stream = session.request({ ':method': 'CONNECT', ':protocol': 'websocket', ':path': path, authorization });
+      strictEqual((await once(stream, 'response'))[0][':status'], 404, path);
+      stream.destroy();
+    }
+    session.close();
+    strictEqual(announcedPrefixes.length, 0, 'the target was reached');
+
+    for (const path of ['/api', '/api?query=../x', '/api/file', '/other/../api/file']) strictEqual(await statusOf(path), 200, path);
+    strictEqual(proxiedUrls.join(), '/api,/api?query=../x,/api/file,/api/file');
+  });
+
   it('refuses an HTTP/1.1 request without the credentials', async () => {
     const response = await fetchHttp1('/clip.mp4', { headers: { authorization: '' } });
     strictEqual(response.statusCode, 401);

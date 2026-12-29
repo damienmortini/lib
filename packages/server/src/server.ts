@@ -37,6 +37,8 @@ const HOP_BY_HOP_HEADERS = new Set(['connection', 'upgrade', 'keep-alive', 'tran
 const WS_PROXY_SKIP_HEADERS = new Set(['connection', 'upgrade', 'sec-websocket-key', 'sec-websocket-version', 'host']);
 // Path (under the mount prefix) the injected client opens for live reload.
 const LIVE_RELOAD_PATH = '/@livereload';
+// Stands in for the host when a served path is parsed as a URL.
+const SERVED_PATH_ORIGIN = 'http://internal';
 
 // Per-user data, shared by every install of the server.
 function getCertificatesDirectory(): string {
@@ -446,6 +448,18 @@ export class Server {
       url: new URL(target),
     }));
 
+    // The proxy a path falls under, and the path to ask its target for. Dot segments are resolved
+    // first, `%2e` ones included, and a proxy path matches whole segments: neither `/api/../admin`
+    // nor `/apixyz` is under `/api`.
+    function matchProxy(servedPath: string): { targetUrl: URL; targetPath: string } | undefined {
+      if (!servedPath.startsWith('/')) return undefined;
+      // Joined rather than resolved: a path starting with `//` would name its own host.
+      const { pathname, search } = new URL(`${SERVED_PATH_ORIGIN}${servedPath}`);
+      const entry = proxyEntries.find(({ path: proxyPath }) => pathname === proxyPath
+        || pathname.startsWith(proxyPath.endsWith('/') ? proxyPath : `${proxyPath}/`));
+      return entry && { targetUrl: entry.url, targetPath: pathname + search };
+    }
+
     // Generated responses memoized by source path, invalidated by mtime+size and,
     // for a rewritten module, by a change to the files its imports were resolved
     // from — so a request for an unchanged file skips the read/transpile/rewrite work.
@@ -640,77 +654,75 @@ export class Server {
       /**
        * Handle proxy requests
        */
-      for (const { path: proxyPath, url } of proxyEntries) {
-        if (servedPath.startsWith(proxyPath)) {
-          // Joined rather than resolved: a path starting with `//` would name its own host.
-          const targetUrl = new URL(url.origin + servedPath);
-          const isHttps = targetUrl.protocol === 'https:';
-          const requester = isHttps ? httpsRequest : httpRequest;
-          // Left to itself, Node sends the body of a DELETE or a GET bare when nothing gives its
-          // length, and the target reads it as the next request on the connection.
-          const hasBodyOfUnknownLength = !headers['content-length']
-            && ('stream' in request ? !request.stream.endAfterHeaders : 'transfer-encoding' in headers);
+      const proxyMatch = matchProxy(servedPath);
+      if (proxyMatch) {
+        const { targetUrl, targetPath } = proxyMatch;
+        const isHttps = targetUrl.protocol === 'https:';
+        const requester = isHttps ? httpsRequest : httpRequest;
+        // Left to itself, Node sends the body of a DELETE or a GET bare when nothing gives its
+        // length, and the target reads it as the next request on the connection.
+        const hasBodyOfUnknownLength = !headers['content-length']
+          && ('stream' in request ? !request.stream.endAfterHeaders : 'transfer-encoding' in headers);
 
-          const proxyRequest = requester({
-            hostname: targetUrl.hostname,
-            port: Number(targetUrl.port) || (isHttps ? 443 : 80),
-            path: targetUrl.pathname + targetUrl.search,
-            method: requestMethod,
-            headers: {
-              ...Object.fromEntries(
-                Object.entries(headers).filter(([key]) => key[0] !== ':' && !HOP_BY_HOP_HEADERS.has(key)),
-              ),
-              'host': targetUrl.host,
-              ...(hasBodyOfUnknownLength ? { 'transfer-encoding': 'chunked' } : {}),
-              'x-forwarded-proto': (headers[':scheme'] as string) || 'https',
-              'x-forwarded-host': (headers[':authority'] as string) || headers.host || '',
-            },
-          }, (proxyResponse) => {
-            const responseHeaders: OutgoingHttpHeaders = {};
+        const proxyRequest = requester({
+          hostname: targetUrl.hostname,
+          port: Number(targetUrl.port) || (isHttps ? 443 : 80),
+          path: targetPath,
+          method: requestMethod,
+          headers: {
+            ...Object.fromEntries(
+              Object.entries(headers).filter(([key]) => key[0] !== ':' && !HOP_BY_HOP_HEADERS.has(key)),
+            ),
+            'host': targetUrl.host,
+            ...(hasBodyOfUnknownLength ? { 'transfer-encoding': 'chunked' } : {}),
+            'x-forwarded-proto': (headers[':scheme'] as string) || 'https',
+            'x-forwarded-host': (headers[':authority'] as string) || headers.host || '',
+          },
+        }, (proxyResponse) => {
+          const responseHeaders: OutgoingHttpHeaders = {};
 
-            for (const [key, value] of Object.entries(proxyResponse.headers)) {
-              if (HOP_BY_HOP_HEADERS.has(key)) continue;
-              if (value !== undefined) responseHeaders[key] = value;
-            }
+          for (const [key, value] of Object.entries(proxyResponse.headers)) {
+            if (HOP_BY_HOP_HEADERS.has(key)) continue;
+            if (value !== undefined) responseHeaders[key] = value;
+          }
 
-            response.writeHead(proxyResponse.statusCode || 502, responseHeaders);
-            // HTTP/1.1 holds the headers for the first of the body, which an event stream may be
-            // long in sending. Node's types leave the method out of an HTTP/2 response.
-            if ('flushHeaders' in response) response.flushHeaders();
+          response.writeHead(proxyResponse.statusCode || 502, responseHeaders);
+          // HTTP/1.1 holds the headers for the first of the body, which an event stream may be
+          // long in sending. Node's types leave the method out of an HTTP/2 response.
+          if ('flushHeaders' in response) response.flushHeaders();
 
-            proxyResponse.on('error', (error) => {
-              console.error('Proxy response error:', error);
-              response.destroy(error);
-            });
-
-            proxyResponse.pipe(response);
+          proxyResponse.on('error', (error) => {
+            console.error('Proxy response error:', error);
+            response.destroy(error);
           });
 
-          proxyRequest.on('error', (error) => {
-            // The target may answer in full, then drop the rest of the upload.
-            if (response.writableEnded) return;
-            console.error('Proxy request error:', error);
-            // A clean end would pass a truncated body off as a whole one.
-            if (response.headersSent) {
-              response.destroy(error);
-              return;
-            }
-            response.writeHead(constants.HTTP_STATUS_BAD_GATEWAY);
-            response.end();
-          });
+          proxyResponse.pipe(response);
+        });
 
-          // Not the request, which over HTTP/1.1 closes once its body is read, before the answer
-          // to it. Over HTTP/2 the stream, as the response to a HEAD closes only once ended.
-          ('stream' in request ? request.stream : response).on('close', () => {
-            proxyRequest.destroy();
-          });
+        proxyRequest.on('error', (error) => {
+          // The target may answer in full, then drop the rest of the upload.
+          if (response.writableEnded) return;
+          console.error('Proxy request error:', error);
+          // A clean end would pass a truncated body off as a whole one.
+          if (response.headersSent) {
+            response.destroy(error);
+            return;
+          }
+          response.writeHead(constants.HTTP_STATUS_BAD_GATEWAY);
+          response.end();
+        });
 
-          // Stream request body directly to target (no buffering)
-          request.pipe(proxyRequest);
-          // What the target left unread is still ahead of the next request on the connection.
-          proxyRequest.on('close', () => request.resume());
-          return;
-        }
+        // Not the request, which over HTTP/1.1 closes once its body is read, before the answer
+        // to it. Over HTTP/2 the stream, as the response to a HEAD closes only once ended.
+        ('stream' in request ? request.stream : response).on('close', () => {
+          proxyRequest.destroy();
+        });
+
+        // Stream request body directly to target (no buffering)
+        request.pipe(proxyRequest);
+        // What the target left unread is still ahead of the next request on the connection.
+        proxyRequest.on('close', () => request.resume());
+        return;
       }
 
       // Only serve files for GET requests
@@ -1134,9 +1146,9 @@ export class Server {
         return;
       }
 
-      for (const { path: proxyPath, url: targetUrl } of proxyEntries) {
-        if (!servedPath.startsWith(proxyPath)) continue;
-
+      const proxyMatch = matchProxy(servedPath);
+      if (proxyMatch) {
+        const { targetUrl, targetPath } = proxyMatch;
         const targetSocket = netConnect({
           host: targetUrl.hostname,
           port: Number(targetUrl.port) || 80,
@@ -1153,7 +1165,7 @@ export class Server {
 
         targetSocket.on('connect', () => {
           const secWebSocketKey = randomBytes(16).toString('base64');
-          let headerString = `GET ${servedPath} HTTP/1.1\r\n`
+          let headerString = `GET ${targetPath} HTTP/1.1\r\n`
             + `Host: ${targetUrl.host}\r\n`
             + `Upgrade: websocket\r\n`
             + `Connection: Upgrade\r\n`
@@ -1237,59 +1249,59 @@ export class Server {
         return;
       }
 
-      for (const { path: proxyPath, url: targetUrl } of proxyEntries) {
-        if (servedPath.startsWith(proxyPath)) {
-          // Disable Nagle's algorithm on client socket for lower latency
-          request.socket.setNoDelay(true);
+      const proxyMatch = matchProxy(servedPath);
+      if (proxyMatch) {
+        const { targetUrl, targetPath } = proxyMatch;
+        // Disable Nagle's algorithm on client socket for lower latency
+        request.socket.setNoDelay(true);
 
-          const targetSocket = netConnect({
-            host: targetUrl.hostname,
-            port: Number(targetUrl.port) || 80,
-            noDelay: true,
-          });
+        const targetSocket = netConnect({
+          host: targetUrl.hostname,
+          port: Number(targetUrl.port) || 80,
+          noDelay: true,
+        });
 
-          let cleaned = false;
-          const cleanup = () => {
-            if (cleaned) return;
-            cleaned = true;
-            targetSocket.destroy();
-            socket.destroy();
-          };
+        let cleaned = false;
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          targetSocket.destroy();
+          socket.destroy();
+        };
 
-          targetSocket.on('connect', () => {
-            // Forward the original upgrade request with all headers to target
-            let headerString = `GET ${servedPath} HTTP/1.1\r\n`;
-            for (const [key, value] of Object.entries(headers)) {
-              if (key === 'host') {
-                headerString += `Host: ${targetUrl.host}\r\n`;
-              }
-              else if (value !== undefined) {
-                headerString += `${key}: ${Array.isArray(value) ? value.join(', ') : value}\r\n`;
-              }
+        targetSocket.on('connect', () => {
+          // Forward the original upgrade request with all headers to target
+          let headerString = `GET ${targetPath} HTTP/1.1\r\n`;
+          for (const [key, value] of Object.entries(headers)) {
+            if (key === 'host') {
+              headerString += `Host: ${targetUrl.host}\r\n`;
             }
-            headerString += '\r\n';
-
-            targetSocket.write(headerString);
-
-            if (head.length > 0) {
-              targetSocket.write(head);
+            else if (value !== undefined) {
+              headerString += `${key}: ${Array.isArray(value) ? value.join(', ') : value}\r\n`;
             }
+          }
+          headerString += '\r\n';
 
-            // Pipe bidirectionally
-            targetSocket.pipe(socket);
-            socket.pipe(targetSocket);
-          });
+          targetSocket.write(headerString);
 
-          targetSocket.on('error', (error) => {
-            console.error('WebSocket proxy target error:', error.message);
-            cleanup();
-          });
-          targetSocket.on('close', cleanup);
-          socket.on('error', cleanup);
-          socket.on('close', cleanup);
+          if (head.length > 0) {
+            targetSocket.write(head);
+          }
 
-          return;
-        }
+          // Pipe bidirectionally
+          targetSocket.pipe(socket);
+          socket.pipe(targetSocket);
+        });
+
+        targetSocket.on('error', (error) => {
+          console.error('WebSocket proxy target error:', error.message);
+          cleanup();
+        });
+        targetSocket.on('close', cleanup);
+        socket.on('error', cleanup);
+        socket.on('close', cleanup);
+
+        return;
       }
 
       // No proxy match - reject the upgrade request
